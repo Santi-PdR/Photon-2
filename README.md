@@ -10,7 +10,7 @@ Use JDK 17 and run:
 .\gradlew.bat clean build
 ```
 
-The distributable is `build/libs/photon-forge-1.20.1-26.2.2.9-forge.1.20.1-all.jar`. It embeds the matching LDLib2 2.2.39.a and KilaGraph 20.1.0.15 Forge dependencies. Install that `-all.jar` in the instance `mods` folder; do not install the slim JAR alongside it.
+The distributable is `build/libs/photon-forge-1.20.1-26.2.2.10-forge.1.20.1-all.jar`. It embeds the matching LDLib2 2.2.39.a and KilaGraph 20.1.0.15 Forge dependencies. Install that `-all.jar` in the instance `mods` folder; do not install the slim JAR alongside it.
 
 The project also expects LDLib 1.0.52.a in the instance. It is a separate required mod and is listed in `META-INF/mods.toml`.
 

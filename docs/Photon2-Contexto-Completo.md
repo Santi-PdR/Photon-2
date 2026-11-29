@@ -27,7 +27,7 @@
 | Destino | Minecraft **1.20.1**, **Forge 47.x** (compila con `47.4.28`, declara mínimo `47.4.10`), **Java 17** |
 | Mod id | `photon` |
 | Licencia | CC BY-NC-SA 4.0 |
-| Artefacto | `photon-forge-1.20.1-26.2.2.9-forge.1.20.1-all.jar` |
+| Artefacto actual de la rama | `photon-forge-1.20.1-26.2.2.10-forge.1.20.1-all.jar` |
 | Tamaño aprox. | ~13.4 MB |
 | Código | 575 archivos `.java`, 822 archivos versionados |
 
