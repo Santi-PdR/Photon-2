@@ -26,10 +26,11 @@ import java.util.Locale;
  * machine itself, with no steps for the user beyond sending the file.
  *
  * <p>Armed by the first {@link #heartbeat()}; a report needs {@value #STALL_SECONDS} s without a heartbeat after one
- * taken inside a level with no loading overlay up, so world loads, resource reloads and the menus do not count. One
- * report per stall; the heartbeat re-arms it. A stall the render thread comes back from — a shader compile burst on a
- * software renderer, a long world save — was a slow frame, not a freeze: the report gets a closing line saying so and
- * the log an INFO, so the file never has to be guessed at. A real GPU hang never gets that line.
+ * taken inside a level or while a loading overlay is active. This catches freezes during world loading as well as
+ * in-game stalls, while title/menu frames alone do not count. One report per stall; the heartbeat re-arms it. A stall
+ * the render thread comes back from — a shader compile burst on a software renderer, a long world save — was a slow
+ * frame, not a freeze: the report gets a closing line saying so and the log an INFO, so the file never has to be
+ * guessed at. A real GPU hang never gets that line.
  */
 @OnlyIn(Dist.CLIENT)
 public final class RenderWatchdog {
@@ -39,7 +40,8 @@ public final class RenderWatchdog {
 
     private static volatile long lastHeartbeat = System.nanoTime();
     private static volatile long frames;
-    private static volatile boolean inLevelAtHeartbeat;
+    private static volatile boolean inWorldOrLoadingAtHeartbeat;
+    private static volatile String clientStateAtHeartbeat = "not sampled yet";
     private static volatile boolean reported;
     private static volatile Thread renderThread;
     private static volatile boolean started;
@@ -63,7 +65,10 @@ public final class RenderWatchdog {
         frames++;
         if (!started) start();
         var mc = Minecraft.getInstance();
-        inLevelAtHeartbeat = mc.level != null && mc.getOverlay() == null;
+        var overlay = mc.getOverlay();
+        inWorldOrLoadingAtHeartbeat = mc.level != null || overlay != null;
+        clientStateAtHeartbeat = "level=" + (mc.level != null)
+                + ", overlay=" + (overlay == null ? "none" : overlay.getClass().getName());
     }
 
     public static boolean isArmed() {
@@ -89,7 +94,7 @@ public final class RenderWatchdog {
         thread.setPriority(Thread.MIN_PRIORITY);
         thread.start();
         armed = true;
-        Photon.LOGGER.info("[freeze-watchdog-smoke] armed: a render thread silent for {} s inside a level is reported to photon/diagnostics/freeze-*.txt",
+        Photon.LOGGER.info("[freeze-watchdog-smoke] armed: a render thread silent for {} s inside a level or during a loading overlay is reported to photon/diagnostics/freeze-*.txt",
                 STALL_SECONDS);
     }
 
@@ -106,15 +111,16 @@ public final class RenderWatchdog {
                 closeReport(resumed);
             }
             long stalledNanos = System.nanoTime() - lastHeartbeat;
-            if (stalledNanos < STALL_SECONDS * 1_000_000_000L || reported || !inLevelAtHeartbeat) continue;
+            if (stalledNanos < STALL_SECONDS * 1_000_000_000L || reported || !inWorldOrLoadingAtHeartbeat) continue;
             reported = true;
             try {
-                var path = lastReport = report(String.format(Locale.ROOT, "no frame for %.1f s while a level was open", stalledNanos / 1e9));
+                var path = lastReport = report(String.format(Locale.ROOT,
+                        "no frame for %.1f s; last client state: %s", stalledNanos / 1e9, clientStateAtHeartbeat));
                 Photon.LOGGER.error("[freeze-watchdog] the render thread has produced no frame for {} s; report written to {}. Last Photon GPU stage: {}",
                         String.format(Locale.ROOT, "%.1f", stalledNanos / 1e9), path, GpuCompat.lastStageDescription());
             } catch (Throwable t) {
-                Photon.LOGGER.error("[freeze-watchdog] the render thread has produced no frame for {} s and the report could not be written",
-                        String.format(Locale.ROOT, "%.1f", stalledNanos / 1e9), t);
+                Photon.LOGGER.error("[freeze-watchdog] the render thread has produced no frame for {} s; report collection failed, partial report path={}",
+                        String.format(Locale.ROOT, "%.1f", stalledNanos / 1e9), lastReport, t);
             }
         }
     }
@@ -140,11 +146,22 @@ public final class RenderWatchdog {
 
     private static Path report(String why) throws IOException {
         reports++;
+        Path directory = Platform.getGamePath().resolve("photon").resolve("diagnostics");
+        Files.createDirectories(directory);
+        Path file = directory.resolve("freeze-" + STAMP.format(LocalDateTime.now()) + "-" + reports + ".txt");
+        lastReport = file;
+        // Persist a useful breadcrumb before collecting GL, mixin and thread details. If that collection
+        // itself stalls or the process is killed, the diagnostic is still not an empty file.
+        Files.writeString(file, "Photon freeze report\n====================\nReason: " + why
+                        + "\nStatus: collecting diagnostic details; this file may be partial\n",
+                StandardCharsets.UTF_8);
+
         var text = new StringBuilder(4096);
         text.append("Photon freeze report\n====================\n");
         text.append("Reason: ").append(why).append('\n');
         text.append("Written: ").append(LocalDateTime.now()).append('\n');
         text.append("Frames seen by the watchdog: ").append(frames).append(", reports so far: ").append(reports).append('\n');
+        text.append("Client state at last frame: ").append(clientStateAtHeartbeat).append('\n');
         text.append("Photon version: ").append(photonVersion()).append('\n');
         text.append("Java: ").append(System.getProperty("java.version")).append(" on ").append(System.getProperty("os.name"))
                 .append(' ').append(System.getProperty("os.arch")).append('\n');
@@ -172,9 +189,6 @@ public final class RenderWatchdog {
             if (stack.length > 0) text.append(" top=").append(stack[0]);
             text.append('\n');
         }
-        Path directory = Platform.getGamePath().resolve("photon").resolve("diagnostics");
-        Files.createDirectories(directory);
-        Path file = directory.resolve("freeze-" + STAMP.format(LocalDateTime.now()) + "-" + reports + ".txt");
         Files.writeString(file, text, StandardCharsets.UTF_8);
         return file;
     }

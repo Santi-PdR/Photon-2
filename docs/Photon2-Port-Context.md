@@ -30,7 +30,7 @@ Los JAR de referencia de ambas líneas están en la rama `Origin` del repo (`pho
 - **Destino:** Minecraft `1.20.1`, Forge `47.x` (compilación actual con `47.4.28`; metadata declara compatibilidad desde `47.4.10`), Java 17.
 - **ID de mod:** `photon`.
 - **Licencia:** CC BY-NC-SA 4.0.
-- **Artefacto distributivo actual:** `photon-forge-1.20.1-26.2.2.10-forge.1.20.1-all.jar`. El `-all.jar` incorpora LDLib2 y KilaGraph; LDLib 1 sigue siendo una dependencia externa requerida. El port sigue basado en Photon upstream `v26.2.2.9`; `.10` identifica la revisión del port Forge.
+- **Artefacto distributivo actual:** `photon-forge-1.20.1-26.2.2.11-forge.1.20.1-all.jar`. El `-all.jar` incorpora LDLib2 y KilaGraph; LDLib 1 sigue siendo una dependencia externa requerida. El port sigue basado en Photon upstream `v26.2.2.9`; `.11` identifica esta revisión del port Forge.
 
 El objetivo ha sido conservar las funciones de Photon 2 y adaptar el código que dependía de APIs de Minecraft/NeoForge o de versiones recientes de LDLib2 a las APIs concretas de Forge 1.20.1. No es un mod independiente: las herramientas y los recursos de LDLib forman parte del entorno del editor.
 
@@ -259,7 +259,7 @@ Desde la raíz del proyecto, con JDK 17:
 .\gradlew.bat clean build
 ```
 
-El artefacto distributivo sale en `build/libs/photon-forge-1.20.1-26.2.2.10-forge.1.20.1-all.jar`. Instala el `-all.jar`; no pongas el JAR slim al lado. El workflow de CI vive en `.github/workflows/forge-1.20.1.yml`.
+El artefacto distributivo sale en `build/libs/photon-forge-1.20.1-26.2.2.11-forge.1.20.1-all.jar`. Instala el `-all.jar`; no pongas el JAR slim al lado. El workflow de CI vive en `.github/workflows/forge-1.20.1.yml`.
 
 Al investigar un fallo visual, guardar el `latest.log` del jugador que realmente lo reproduce y revisar crash report si el cliente se cae. Un listado `DONE` de mods sólo demuestra que Forge los enumeró, no que el efecto/material haya renderizado. Para assets faltantes se necesita la ruta/namespace del recurso y verificar si el archivo existe dentro del `.fxpack` o de los packs activos.
 

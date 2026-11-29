@@ -22,13 +22,21 @@ public class Photon {
     public static final Logger LOGGER = LoggerFactory.getLogger(NAME);
 
     public Photon() {
+        // Start the independent file diagnostic before registering Photon systems. If startup fails
+        // early, the last completed phase remains in <server>/photon/diagnostics/server-startup.txt.
+        PhotonServerDiagnostics.begin();
         IEventBus eventBus = FMLJavaModLoadingContext.get().getModEventBus();
+        eventBus.addListener(PhotonServerDiagnostics::onCommonSetup);
+        eventBus.addListener(PhotonServerDiagnostics::onLoadComplete);
+        PhotonServerDiagnostics.mark("Photon constructor preparing registries and proxies");
         Photon.init();
+        PhotonServerDiagnostics.mark("Photon.init completed");
         if (FMLEnvironment.dist == Dist.CLIENT) {
             DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> () -> PhotonClientProxy.init(eventBus));
         } else {
             new PhotonCommonProxy(eventBus);
         }
+        PhotonServerDiagnostics.mark("Photon mod constructor completed");
     }
 
     public static void init() {
