@@ -17,7 +17,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
 /**
- * Writes a report when the render thread stops producing frames while a world is open.
+ * Writes a report and heartbeat trace when the render thread stops producing frames.
  *
  * <p>A GPU hang leaves no trace a user can send: no exception, no crash report, the log just stops. The render thread
  * sits in {@code glfwSwapBuffers} until the process is killed. The JVM's other threads keep running, so a daemon
@@ -25,22 +25,22 @@ import java.util.Locale;
  * ({@link GpuCompat}), what the driver is and which effects had just started — the whole picture, from the frozen
  * machine itself, with no steps for the user beyond sending the file.
  *
- * <p>Armed by the first {@link #heartbeat()}; a report needs {@value #STALL_SECONDS} s without a heartbeat after one
- * taken inside a level or while a loading overlay is active. This catches freezes during world loading as well as
- * in-game stalls, while title/menu frames alone do not count. One report per stall; the heartbeat re-arms it. A stall
- * the render thread comes back from — a shader compile burst on a software renderer, a long world save — was a slow
- * frame, not a freeze: the report gets a closing line saying so and the log an INFO, so the file never has to be
- * guessed at. A real GPU hang never gets that line.
+ * <p>Armed by the first {@link #heartbeat()}; a report needs {@value #STALL_SECONDS} s without a heartbeat. It watches
+ * all screens, including the transition into a world, and records the last sampled screen/overlay so a startup freeze
+ * is not silently excluded. One report per stall; the heartbeat re-arms it. A stall the render thread comes back from
+ * — a shader compile burst on a software renderer, a long world save — was a slow frame, not a freeze: the report gets
+ * a closing line saying so and the log an INFO.
  */
 @OnlyIn(Dist.CLIENT)
 public final class RenderWatchdog {
     public static final int STALL_SECONDS = 30;
     private static final long POLL_MILLIS = 1000;
+    private static final long TRACE_INTERVAL_NANOS = 10_000_000_000L;
     private static final DateTimeFormatter STAMP = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT);
+    private static final Object TRACE_LOCK = new Object();
 
     private static volatile long lastHeartbeat = System.nanoTime();
     private static volatile long frames;
-    private static volatile boolean inWorldOrLoadingAtHeartbeat;
     private static volatile String clientStateAtHeartbeat = "not sampled yet";
     private static volatile boolean reported;
     private static volatile Thread renderThread;
@@ -48,6 +48,7 @@ public final class RenderWatchdog {
     private static volatile boolean armed;
     private static volatile int reports;
     private static volatile Path lastReport;
+    private static volatile Path traceFile;
     /** Set by the heartbeat that ends a reported stall: how long it lasted; the watchdog thread closes the report. */
     private static volatile long resumedAfterNanos;
 
@@ -66,9 +67,10 @@ public final class RenderWatchdog {
         if (!started) start();
         var mc = Minecraft.getInstance();
         var overlay = mc.getOverlay();
-        inWorldOrLoadingAtHeartbeat = mc.level != null || overlay != null;
+        var screen = mc.screen;
         clientStateAtHeartbeat = "level=" + (mc.level != null)
-                + ", overlay=" + (overlay == null ? "none" : overlay.getClass().getName());
+                + ", overlay=" + (overlay == null ? "none" : overlay.getClass().getName())
+                + ", screen=" + (screen == null ? "none" : screen.getClass().getName());
     }
 
     public static boolean isArmed() {
@@ -94,33 +96,67 @@ public final class RenderWatchdog {
         thread.setPriority(Thread.MIN_PRIORITY);
         thread.start();
         armed = true;
-        Photon.LOGGER.info("[freeze-watchdog-smoke] armed: a render thread silent for {} s inside a level or during a loading overlay is reported to photon/diagnostics/freeze-*.txt",
-                STALL_SECONDS);
+        trace("ARMED; reports after " + STALL_SECONDS + " s without a render heartbeat; state=" + clientStateAtHeartbeat);
+        Photon.LOGGER.info("[freeze-watchdog-smoke] armed: a render thread silent for {} s is reported to photon/diagnostics/freeze-*.txt; heartbeat trace={}",
+                STALL_SECONDS, traceFile);
     }
 
     private static void run() {
+        long lastTraceNanos = 0;
         while (true) {
             try {
                 Thread.sleep(POLL_MILLIS);
             } catch (InterruptedException interrupted) {
                 return;
             }
+            long now = System.nanoTime();
             long resumed = resumedAfterNanos;
             if (resumed > 0) {
                 resumedAfterNanos = 0;
                 closeReport(resumed);
             }
-            long stalledNanos = System.nanoTime() - lastHeartbeat;
-            if (stalledNanos < STALL_SECONDS * 1_000_000_000L || reported || !inWorldOrLoadingAtHeartbeat) continue;
+            long stalledNanos = now - lastHeartbeat;
+            if (lastTraceNanos == 0 || now - lastTraceNanos >= TRACE_INTERVAL_NANOS) {
+                trace("WATCHDOG alive; seconds-since-frame=" + String.format(Locale.ROOT, "%.1f", stalledNanos / 1e9)
+                        + ", frames=" + frames + ", last-client-state=" + clientStateAtHeartbeat);
+                lastTraceNanos = now;
+            }
+            if (stalledNanos < STALL_SECONDS * 1_000_000_000L || reported) continue;
             reported = true;
             try {
                 var path = lastReport = report(String.format(Locale.ROOT,
                         "no frame for %.1f s; last client state: %s", stalledNanos / 1e9, clientStateAtHeartbeat));
+                trace("FREEZE REPORT written=" + path + "; seconds-since-frame=" + String.format(Locale.ROOT, "%.1f", stalledNanos / 1e9));
                 Photon.LOGGER.error("[freeze-watchdog] the render thread has produced no frame for {} s; report written to {}. Last Photon GPU stage: {}",
                         String.format(Locale.ROOT, "%.1f", stalledNanos / 1e9), path, GpuCompat.lastStageDescription());
             } catch (Throwable t) {
+                trace("REPORT COLLECTION FAILED; partial-report=" + lastReport + "; error=" + t);
                 Photon.LOGGER.error("[freeze-watchdog] the render thread has produced no frame for {} s; report collection failed, partial report path={}",
                         String.format(Locale.ROOT, "%.1f", stalledNanos / 1e9), lastReport, t);
+            }
+        }
+    }
+
+    /** Small persistent breadcrumbs let us distinguish "never armed" from "armed but no freeze threshold reached". */
+    private static void trace(String message) {
+        synchronized (TRACE_LOCK) {
+            try {
+                Path path = traceFile;
+                if (path == null) {
+                    Path directory = Platform.getGamePath().resolve("photon").resolve("diagnostics");
+                    Files.createDirectories(directory);
+                    path = directory.resolve("watchdog.log");
+                    traceFile = path;
+                }
+                if (Files.exists(path) && Files.size(path) > 1_000_000L) {
+                    Files.move(path, path.resolveSibling("watchdog-previous.log"),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+                Files.writeString(path, LocalDateTime.now() + " " + message + System.lineSeparator(),
+                        StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.CREATE,
+                        java.nio.file.StandardOpenOption.WRITE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (Throwable failure) {
+                Photon.LOGGER.warn("[freeze-watchdog] could not write its heartbeat trace", failure);
             }
         }
     }
