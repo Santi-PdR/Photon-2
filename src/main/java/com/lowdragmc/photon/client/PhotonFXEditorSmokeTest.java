@@ -5045,14 +5045,18 @@ public final class PhotonFXEditorSmokeTest {
                 .getCompound("data").getString("texture").equals("minecraft:textures/particle/glow.png")) {
             throw new IllegalStateException("Photon 1 config material was not nested into renderer.materials");
         }
-        var leftoverFrom = new CompoundTag(); leftoverFrom.putFloat("x", -8); leftoverFrom.putFloat("y", -4); leftoverFrom.putFloat("z", -2);
-        var leftoverTo = new CompoundTag(); leftoverTo.putFloat("x", 12); leftoverTo.putFloat("y", 6); leftoverTo.putFloat("z", 3);
+        double preciseCullMin = -8.123456789012345;
+        double preciseCullMax = 12.98765432109876;
+        var leftoverFrom = new CompoundTag(); leftoverFrom.putDouble("x", preciseCullMin); leftoverFrom.putDouble("y", -4.125); leftoverFrom.putDouble("z", -2.25);
+        var leftoverTo = new CompoundTag(); leftoverTo.putDouble("x", preciseCullMax); leftoverTo.putDouble("y", 6.125); leftoverTo.putDouble("z", 3.25);
         var leftoverCull = new CompoundTag(); leftoverCull.putBoolean("enable", true); leftoverCull.put("from", leftoverFrom); leftoverCull.put("to", leftoverTo);
         var repairedCull = com.lowdragmc.photon.client.fx.compat.MapperUtils.repairLegacyCodecs(leftoverCull);
         if (!(repairedCull instanceof CompoundTag cullTag) || leftoverCull.contains("cullBox")
-                || cullTag.getCompound("cullBox").getList("min", Tag.TAG_DOUBLE).getDouble(0) != -8
-                || cullTag.getCompound("cullBox").getList("max", Tag.TAG_DOUBLE).getDouble(0) != 12) {
-            throw new IllegalStateException("Photon 1 cull from/to was not read as cullBox");
+                || cullTag.getCompound("cullBox").getList("min", Tag.TAG_DOUBLE).getDouble(0) != preciseCullMin
+                || cullTag.getCompound("cullBox").getList("min", Tag.TAG_DOUBLE).getDouble(1) != -4.125
+                || cullTag.getCompound("cullBox").getList("max", Tag.TAG_DOUBLE).getDouble(0) != preciseCullMax
+                || cullTag.getCompound("cullBox").getList("max", Tag.TAG_DOUBLE).getDouble(1) != 6.125) {
+            throw new IllegalStateException("Photon 1 cull from/to lost its double coordinates while converting to cullBox");
         }
         var leftoverBloom = new CompoundTag();
         var leftoverBloomRenderer = new CompoundTag(); leftoverBloomRenderer.putBoolean("bloomEffect", true);

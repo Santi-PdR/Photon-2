@@ -28,11 +28,13 @@ public class MapperUtils {
     public static ListTag mapCoordsDouble(Tag coordTag){
         CompoundTag compoundTag = (CompoundTag)coordTag;
         ListTag newCoordTag = new ListTag();
-        newCoordTag.add(DoubleTag.valueOf(compoundTag.getFloat("x")));
-        newCoordTag.add(DoubleTag.valueOf(compoundTag.getFloat("y")));
-        newCoordTag.add(DoubleTag.valueOf(compoundTag.getFloat("z")));
+        // The converted cull-box codec stores doubles. Read numeric NBT as double too; getFloat()
+        // silently rounded legacy Vec3 coordinates before widening them back to DoubleTag.
+        newCoordTag.add(DoubleTag.valueOf(compoundTag.getDouble("x")));
+        newCoordTag.add(DoubleTag.valueOf(compoundTag.getDouble("y")));
+        newCoordTag.add(DoubleTag.valueOf(compoundTag.getDouble("z")));
         if (compoundTag.contains("w")) {
-            newCoordTag.add(DoubleTag.valueOf(compoundTag.getFloat("w")));
+            newCoordTag.add(DoubleTag.valueOf(compoundTag.getDouble("w")));
 
         }
         return newCoordTag;
