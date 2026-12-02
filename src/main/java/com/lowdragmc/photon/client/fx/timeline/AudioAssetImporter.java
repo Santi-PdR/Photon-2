@@ -13,12 +13,33 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Imports user sound files into Photon's workspace and registers them through Minecraft's sounds.json format. */
 public final class AudioAssetImporter {
     private static final String NAMESPACE = "photon";
+    /** Audio decoding is unbounded user-file work; keep it off the client thread and serialize sounds.json updates. */
+    private static final ExecutorService IMPORTS = Executors.newSingleThreadExecutor(task -> {
+        var thread = new Thread(task, "Photon audio import");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private AudioAssetImporter() {}
+
+    /** Convert and register an audio file away from the UI thread. Imports are serialized to avoid lost sounds.json edits. */
+    public static CompletableFuture<ResourceLocation> importSoundAsync(File source) {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return importSound(source);
+            } catch (IOException failure) {
+                throw new CompletionException(failure);
+            }
+        }, IMPORTS);
+    }
 
     /**
      * Imports any supported user sound — mp3, wav/aiff, the audio of an mp4/m4a, aac, or an

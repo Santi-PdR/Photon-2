@@ -93,40 +93,48 @@ public class AudioTrackEditor extends ClipTrackEditor {
                 new File(System.getProperty("user.home")), true,
                 Dialog.suffixFilter(AudioConverter.supportedSuffixes()), file -> {
                     if (file == null || !file.isFile()) return;
-                    try {
-                        var sound = AudioAssetImporter.importSound(file);
-                        Minecraft.getInstance().reloadResourcePacks().whenComplete((ignored, failure) -> {
-                            if (failure != null) {
-                                com.lowdragmc.photon.Photon.LOGGER.error(
-                                        "Failed to register imported Photon audio", failure);
-                                return;
-                            }
-                            // the clip is as long as the sound. Its length is read off-thread the first time it
-                            // is asked for, and the reload that just registered the sound forgot every length:
-                            // asking once right here always answered 0, and every imported clip took the
-                            // default length instead of the sound's. Wait for the measurement (a few ms).
-                            SoundLengthCache.ticksWhenKnown(sound)
-                                    .completeOnTimeout(0.0, 10, java.util.concurrent.TimeUnit.SECONDS)
-                                    .thenAccept(ticks -> Minecraft.getInstance().execute(() -> {
-                                        double duration = ticks > 0 ? Math.ceil(ticks) : ctx.defaultClipDuration(track.targetId());
-                                        var clip = new AudioClip(Math.max(0, ctx.currentTimeTicks()), Math.max(1, duration), 1.0f)
-                                                .sound(sound);
-                                        ctx.addClip(track, clip);
-                                        ctx.refreshPreview();
-                                    }));
-                        });
-                    } catch (Exception exception) {
-                        com.lowdragmc.photon.Photon.LOGGER.error("Could not import Photon audio {}", file, exception);
-                        reportImportFailure(exception);
-                    }
+                    AudioAssetImporter.importSoundAsync(file).whenComplete((sound, importFailure) ->
+                            Minecraft.getInstance().execute(() -> {
+                                if (importFailure != null) {
+                                    com.lowdragmc.photon.Photon.LOGGER.error(
+                                            "Could not import Photon audio {}", file, importFailure);
+                                    reportImportFailure(importFailure);
+                                    return;
+                                }
+                                Minecraft.getInstance().reloadResourcePacks().whenComplete((ignored, failure) -> {
+                                    if (failure != null) {
+                                        com.lowdragmc.photon.Photon.LOGGER.error(
+                                                "Failed to register imported Photon audio", failure);
+                                        return;
+                                    }
+                                    // the clip is as long as the sound. Its length is read off-thread the first time it
+                                    // is asked for, and the reload that just registered the sound forgot every length:
+                                    // asking once right here always answered 0, and every imported clip took the
+                                    // default length instead of the sound's. Wait for the measurement (a few ms).
+                                    SoundLengthCache.ticksWhenKnown(sound)
+                                            .completeOnTimeout(0.0, 10, java.util.concurrent.TimeUnit.SECONDS)
+                                            .thenAccept(ticks -> Minecraft.getInstance().execute(() -> {
+                                                double duration = ticks > 0 ? Math.ceil(ticks) : ctx.defaultClipDuration(track.targetId());
+                                                var clip = new AudioClip(Math.max(0, ctx.currentTimeTicks()), Math.max(1, duration), 1.0f)
+                                                        .sound(sound);
+                                                ctx.addClip(track, clip);
+                                                ctx.refreshPreview();
+                                            }));
+                                });
+                            }));
                 }).show(host);
     }
 
     /** Tells the user why their file could not be imported instead of only logging it. */
-    private static void reportImportFailure(Exception exception) {
+    private static void reportImportFailure(Throwable failure) {
         var player = Minecraft.getInstance().player;
         if (player == null) return;
-        var reason = exception.getMessage() == null ? exception.toString() : exception.getMessage();
+        var cause = failure;
+        while (cause.getCause() != null && (cause instanceof java.util.concurrent.CompletionException
+                || cause instanceof java.util.concurrent.ExecutionException)) {
+            cause = cause.getCause();
+        }
+        var reason = cause.getMessage() == null ? cause.toString() : cause.getMessage();
         player.displayClientMessage(Component.translatable(
                 "photon.gui.editor.timeline.audio.import_failed", reason), false);
     }
@@ -258,22 +266,41 @@ public class AudioTrackEditor extends ClipTrackEditor {
      * new sound event exists; the imported-sound button shows the id once the reload is through.
      */
     private static void importSound(TimelineContext ctx, AudioClip audio, Button importedSoundButton, File file) {
-        try {
-            audio.sound(AudioAssetImporter.importSound(file));
-            ctx.refreshPreview();
-            Minecraft.getInstance().reloadResourcePacks().whenComplete((ignored, failure) ->
-                    Minecraft.getInstance().execute(() -> {
-                        if (failure != null) {
-                            com.lowdragmc.photon.Photon.LOGGER.error("Failed to load imported Photon audio", failure);
-                        } else {
-                            importedSoundButton.setText(Component.literal(audio.sound().toString()));
-                            ctx.refreshPreview();
-                        }
-                    }));
-        } catch (Exception exception) {
-            com.lowdragmc.photon.Photon.LOGGER.error("Could not import Photon audio {}", file, exception);
-            reportImportFailure(exception);
-        }
+        importSound(ctx, audio, importedSoundButton, file, null);
+    }
+
+    /** {@code cleanup} is an optional temporary source kept until its background conversion has finished. */
+    private static void importSound(TimelineContext ctx, AudioClip audio, Button importedSoundButton, File file,
+                                    @Nullable File cleanup) {
+        AudioAssetImporter.importSoundAsync(file).whenComplete((sound, importFailure) -> {
+            if (cleanup != null) {
+                try {
+                    java.nio.file.Files.deleteIfExists(cleanup.toPath());
+                    java.nio.file.Files.deleteIfExists(cleanup.getParentFile().toPath());
+                } catch (Exception failure) {
+                    com.lowdragmc.photon.Photon.LOGGER.warn("Could not remove temporary Photon audio {}", cleanup, failure);
+                }
+            }
+            Minecraft.getInstance().execute(() -> {
+                if (importFailure != null) {
+                    com.lowdragmc.photon.Photon.LOGGER.error("Could not import Photon audio {}", file, importFailure);
+                    reportImportFailure(importFailure);
+                    return;
+                }
+                audio.sound(sound);
+                ctx.refreshPreview();
+                Minecraft.getInstance().reloadResourcePacks().whenComplete((ignored, failure) ->
+                        Minecraft.getInstance().execute(() -> {
+                            if (failure != null) {
+                                com.lowdragmc.photon.Photon.LOGGER.error("Failed to load imported Photon audio", failure);
+                                reportImportFailure(failure);
+                            } else {
+                                importedSoundButton.setText(Component.literal(sound.toString()));
+                                ctx.refreshPreview();
+                            }
+                        }));
+            });
+        });
     }
 
     /**
@@ -310,6 +337,7 @@ public class AudioTrackEditor extends ClipTrackEditor {
     private static void makeMono(TimelineContext ctx, AudioClip audio, Button importedSoundButton) {
         var mc = Minecraft.getInstance();
         File copy = null;
+        boolean handedToImporter = false;
         try {
             var weighed = mc.getSoundManager().getSoundEvent(audio.sound());
             var sound = weighed == null ? null : weighed.getSound(net.minecraft.util.RandomSource.create());
@@ -326,12 +354,13 @@ public class AudioTrackEditor extends ClipTrackEditor {
                 java.nio.file.Files.copy(input, copy.toPath());
             }
             SoundLengthCache.clear();
-            importSound(ctx, audio, importedSoundButton, copy);
+            handedToImporter = true;
+            importSound(ctx, audio, importedSoundButton, copy, copy);
         } catch (Exception exception) {
             com.lowdragmc.photon.Photon.LOGGER.error("Could not fold {} down to mono", audio.sound(), exception);
             reportImportFailure(exception);
         } finally {
-            if (copy != null) {
+            if (copy != null && !handedToImporter) {
                 copy.delete();
                 copy.getParentFile().delete();
             }
