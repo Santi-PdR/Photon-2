@@ -56,16 +56,26 @@ public final class SubEmitterCycleRegression {
                 "describe did not spell the chain: " + SpawnChain.describe(List.of(a), List.of(b), c));
         check(SpawnChain.legacyId("spark").equals("#spark"), "legacy sub-effect ids must not look like locations");
 
-        // A single very wide effect must not enqueue its whole graph before the walk limit is checked.
-        var wide = new ArrayList<String>();
-        for (int i = 0; i < 20_000; i++) wide.add("child_" + i);
+        // A single very wide effect must not enqueue or even traverse its whole graph before the walk limit is checked.
+        int[] read = {0};
+        var wide = new java.util.AbstractCollection<String>() {
+            @Override
+            public java.util.Iterator<String> iterator() {
+                return new java.util.Iterator<>() {
+                    private int index;
+                    @Override public boolean hasNext() { return index < 20_000; }
+                    @Override public String next() { read[0]++; return "child_" + index++; }
+                };
+            }
+            @Override public int size() { return 20_000; }
+        };
         int[] expanded = {0};
         var found = SubEmittersSetting.Emitter.cycleThrough(Set.of("not-present"), "root", 4, node -> {
             expanded[0]++;
             return node.equals("root") ? wide : List.of();
         });
-        check(found == null && expanded[0] == 4,
-                "wide cycle search exceeded its expansion budget (expanded " + expanded[0] + " nodes)");
+        check(found == null && expanded[0] <= 4 && read[0] <= 4,
+                "wide cycle search exceeded its node/edge budget (expanded " + expanded[0] + " nodes, read " + read[0] + " edges)");
     }
 
     private static void verifySpawns(Level level) {

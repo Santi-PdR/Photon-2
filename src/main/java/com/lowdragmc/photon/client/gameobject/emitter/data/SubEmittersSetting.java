@@ -415,8 +415,8 @@ public class SubEmittersSetting extends ToggleGroup {
         }
 
         /**
-         * Bounded breadth-first cycle search. Both the number of expanded nodes and the number retained in the queue
-         * stay within {@code limit}; checking only the expanded count allowed one wide node to enqueue every child.
+         * Bounded breadth-first cycle search. Expanded nodes, inspected edges and retained queue entries all stay
+         * within {@code limit}; checking only the expanded count allowed one wide node to scan and enqueue every child.
          * Kept generic so the hard bound can be regression-tested without constructing effect files.
          */
         @Nullable
@@ -431,12 +431,15 @@ public class SubEmittersSetting extends ToggleGroup {
             queue.add(fx);
             visited.add(fx);
             int expanded = 0;
-            while (!queue.isEmpty() && expanded < limit) {
+            int examinedEdges = 0;
+            while (!queue.isEmpty() && expanded < limit && examinedEdges < limit) {
                 var at = queue.remove();
                 expanded++;
                 var children = childrenOf.apply(at);
                 if (children == null) continue;
-                for (var spawned : children) {
+                for (var it = children.iterator(); it.hasNext() && examinedEdges < limit;) {
+                    var spawned = it.next();
+                    examinedEdges++;
                     if (self.contains(spawned)) return spawned;
                     if (visited.size() < limit && visited.add(spawned)) queue.add(spawned);
                 }
