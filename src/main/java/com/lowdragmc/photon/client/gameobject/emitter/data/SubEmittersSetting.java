@@ -64,6 +64,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -407,18 +408,37 @@ public class SubEmittersSetting extends ToggleGroup {
          */
         @Nullable
         public static ResourceLocation cycleThrough(Collection<ResourceLocation> self, ResourceLocation fx, int limit) {
+            return cycleThrough(self, fx, limit, id -> {
+                var at = FXHelper.getFX(id);
+                return at == null ? List.of() : spawnsOf(at);
+            });
+        }
+
+        /**
+         * Bounded breadth-first cycle search. Both the number of expanded nodes and the number retained in the queue
+         * stay within {@code limit}; checking only the expanded count allowed one wide node to enqueue every child.
+         * Kept generic so the hard bound can be regression-tested without constructing effect files.
+         */
+        @Nullable
+        static <T> T cycleThrough(Collection<T> self, T fx, int limit,
+                                  Function<? super T, ? extends Collection<T>> childrenOf) {
             if (self.isEmpty()) return null;
             if (self.contains(fx)) return fx;
-            var visited = new HashSet<ResourceLocation>();
-            var queue = new ArrayDeque<ResourceLocation>();
+            if (limit <= 0) return null;
+
+            var visited = new HashSet<T>();
+            var queue = new ArrayDeque<T>();
             queue.add(fx);
             visited.add(fx);
-            while (!queue.isEmpty() && visited.size() <= limit) {
-                var at = FXHelper.getFX(queue.poll());
-                if (at == null) continue;
-                for (var spawned : spawnsOf(at)) {
+            int expanded = 0;
+            while (!queue.isEmpty() && expanded < limit) {
+                var at = queue.remove();
+                expanded++;
+                var children = childrenOf.apply(at);
+                if (children == null) continue;
+                for (var spawned : children) {
                     if (self.contains(spawned)) return spawned;
-                    if (visited.add(spawned)) queue.add(spawned);
+                    if (visited.size() < limit && visited.add(spawned)) queue.add(spawned);
                 }
             }
             return null;

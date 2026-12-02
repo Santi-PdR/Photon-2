@@ -55,6 +55,17 @@ public final class SubEmitterCycleRegression {
         check(SpawnChain.describe(List.of(a), List.of(b), c).equals(a + " -> " + b + " -> " + c),
                 "describe did not spell the chain: " + SpawnChain.describe(List.of(a), List.of(b), c));
         check(SpawnChain.legacyId("spark").equals("#spark"), "legacy sub-effect ids must not look like locations");
+
+        // A single very wide effect must not enqueue its whole graph before the walk limit is checked.
+        var wide = new ArrayList<String>();
+        for (int i = 0; i < 20_000; i++) wide.add("child_" + i);
+        int[] expanded = {0};
+        var found = SubEmittersSetting.Emitter.cycleThrough(Set.of("not-present"), "root", 4, node -> {
+            expanded[0]++;
+            return node.equals("root") ? wide : List.of();
+        });
+        check(found == null && expanded[0] == 4,
+                "wide cycle search exceeded its expansion budget (expanded " + expanded[0] + " nodes)");
     }
 
     private static void verifySpawns(Level level) {
