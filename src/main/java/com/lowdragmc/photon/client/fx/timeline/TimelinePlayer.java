@@ -458,7 +458,9 @@ public class TimelinePlayer {
             var clip = audioTrack.clipAt(time) instanceof AudioClip ac ? ac : null;
             var previous = audioClips.get(audioTrack);
             var instance = audioInstances.get(audioTrack);
-            if (clip != previous) {
+            // Retry sound resolution if the first lookup happened during a resource reload.
+            // Otherwise this selected clip would stay silent after that initial miss.
+            if (clip != previous || clip != null && instance == null) {
                 if (instance != null) {
                     instance.requestStop();
                     audioInstances.remove(audioTrack);
