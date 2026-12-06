@@ -1213,3 +1213,47 @@ jobs:
             --notes "Test build from commit $target. Download the .jar asset and place it in the Minecraft instance's mods folder. This is a preview, not a stable release."
           printf '### Direct JAR download\n\n[Download %s](https://github.com/%s/releases/download/%s/%s)\n' \
             "$(basename "${jars[0]}")" "$GITHUB_REPOSITORY" "$tag" "$(basename "${jars[0]}")" >> "$GITHUB_STEP_SUMMARY"
+
+  commit-distributable:
+    needs: build
+    if: >-
+      needs.build.result == 'success' &&
+      github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the current source branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          token: ${{ github.token }}
+
+      - name: Download the built JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: photon-forge-1.20.1
+          path: build/libs
+
+      - name: Commit JAR into the repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t jars < <(find build/libs -maxdepth 1 -type f -name '*-all.jar' -print)
+          if [ "${#jars[@]}" -ne 1 ]; then
+            echo "Expected exactly one distributable JAR, found ${#jars[@]}" >&2
+            exit 1
+          fi
+          mkdir -p artifacts
+          jar="artifacts/$(basename "${jars[0]}")"
+          cp "${jars[0]}" "$jar"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$jar"
+          if git diff --cached --quiet; then
+            echo "The exact JAR is already committed at $jar"
+            exit 0
+          fi
+          git commit -m "Add Forge 1.20.1 distributable JAR"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+          echo "Committed $jar on ${GITHUB_REF_NAME}." >> "$GITHUB_STEP_SUMMARY"
