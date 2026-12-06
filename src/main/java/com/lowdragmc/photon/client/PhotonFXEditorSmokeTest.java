@@ -2008,7 +2008,7 @@ public final class PhotonFXEditorSmokeTest {
                 com.lowdragmc.photon.client.util.PhotonTextureCatalogue.invalidate();
             }
 
-            // the converter's destination is what the picker reads: a flat assets/photon/fx, never fx_old/ inside it
+            // the converter writes into the picker’s assets/photon/fx root, never into fx_old/ inside it
             var destination = com.lowdragmc.photon.client.fx.compat.FXCompat.destination();
             if (!destination.equals(assets.resolve("photon/fx"))) {
                 throw new IllegalStateException("Converted effects do not land in assets/photon/fx: " + destination);
@@ -2028,7 +2028,7 @@ public final class PhotonFXEditorSmokeTest {
                 throw new IllegalStateException("Conversion kept the legacy folder inside the id: "
                         + report.lines());
             }
-            Photon.LOGGER.info("[loose-texture-smoke] conversion flattens fx_old into the effect folder");
+            Photon.LOGGER.info("[loose-texture-smoke] conversion drops the fx_old source root");
         } catch (java.io.IOException failure) {
             throw new IllegalStateException("Loose texture lookup fixture failed", failure);
         } finally {
@@ -3342,6 +3342,8 @@ public final class PhotonFXEditorSmokeTest {
         com.lowdragmc.photon.client.gameobject.emitter.data.material.UIResourceMaterialRegression.verify();
         Photon.LOGGER.info("[material-reference-cycle-smoke] resource material chains resolve and cycles fall back safely");
         com.lowdragmc.photon.gui.editor.resource.MaterialPersistenceRegression.verify();
+        com.lowdragmc.photon.gui.editor.FXProjectConverterRegression.verify();
+        com.lowdragmc.photon.client.fx.compat.FXCompatRegression.verify();
         com.lowdragmc.photon.client.fx.LooseTexturePathRegression.verify();
         com.lowdragmc.photon.client.fx.fxpack.FXPackDependencyRegression.verify();
         com.lowdragmc.photon.client.fx.fxpack.FxPackStallRegression.verify();
@@ -4635,18 +4637,19 @@ public final class PhotonFXEditorSmokeTest {
         try (var output = Files.newOutputStream(source.resolve("nested/test.fx"))) {
             NbtIo.writeCompressed(legacy, output);
         }
-        // flattened on purpose: a nested target would become photon:nested/test, an id the picker never asks for
+        // Drop the legacy fx_old root but keep nested IDs valid and distinct.
         var conversion = com.lowdragmc.photon.client.fx.compat.FXCompat.convertFX(source, dest);
-        if (conversion.converted() != 1 || !Files.isRegularFile(dest.resolve("test.fx")))
-            throw new IllegalStateException("Photon 1 converter did not flatten the effect into assets/photon/fx");
-        var firstExport = Files.readAllBytes(dest.resolve("test.fx"));
-        try (var outputs = Files.list(dest)) {
+        var convertedNested = dest.resolve("nested/test.fx");
+        if (conversion.converted() != 1 || !Files.isRegularFile(convertedNested))
+            throw new IllegalStateException("Photon 1 converter did not preserve the nested path under assets/photon/fx");
+        var firstExport = Files.readAllBytes(convertedNested);
+        try (var outputs = Files.walk(dest)) {
             if (outputs.anyMatch(path -> path.getFileName().toString().startsWith(".photon-convert-")))
                 throw new IllegalStateException("Completed Photon 1 conversion left a temporary file behind");
         }
         var second = com.lowdragmc.photon.client.fx.compat.FXCompat.convertFX(source, dest);
         if (second.converted() != 0 || second.skipped().isEmpty()
-                || !java.util.Arrays.equals(firstExport, Files.readAllBytes(dest.resolve("test.fx"))))
+                || !java.util.Arrays.equals(firstExport, Files.readAllBytes(convertedNested)))
             throw new IllegalStateException("Photon 1 converter overwrote an existing effect or hid the skip");
         NbtIo.write(legacy, source.resolve("raw.fx").toFile());
         var rawConversion = com.lowdragmc.photon.client.fx.compat.FXCompat.convertFX(source, dest);

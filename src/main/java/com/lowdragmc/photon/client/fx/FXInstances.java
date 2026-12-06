@@ -28,7 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @OnlyIn(Dist.CLIENT)
 public final class FXInstances {
-    private record Prefetched(CompoundTag fxData, int generation) {
+    private record Prefetched(CompoundTag fxData, net.minecraft.nbt.ListTag libraryMaterials, int generation) {
     }
 
     /** Sources read ahead on a worker thread by a preload, so baking on the render thread reads no file. */
@@ -68,7 +68,9 @@ public final class FXInstances {
             var tag = FXHelper.readTag(id);
             if (tag == null || !tag.contains("fxData", Tag.TAG_COMPOUND)) continue;
             var fxData = tag.getCompound("fxData");
-            PREFETCHED.put(id, new Prefetched(fxData, generation));
+            var libraryMaterials = tag.contains("libraryMaterials", Tag.TAG_LIST)
+                    ? tag.getList("libraryMaterials", Tag.TAG_COMPOUND).copy() : new net.minecraft.nbt.ListTag();
+            PREFETCHED.put(id, new Prefetched(fxData, libraryMaterials, generation));
             queue.addAll(InstanceBaker.directSources(fxData));
         }
     }
@@ -88,10 +90,19 @@ public final class FXInstances {
     private static CompoundTag read(ResourceLocation id) {
         var prefetched = PREFETCHED.remove(id);
         if (prefetched != null && prefetched.generation() == FXHelper.generation()) {
-            return prefetched.fxData();
+            return restoreAndGetFxData(prefetched.fxData(), prefetched.libraryMaterials());
         }
         var tag = FXHelper.readTag(id);
-        return tag == null || !tag.contains("fxData", Tag.TAG_COMPOUND) ? null : tag.getCompound("fxData");
+        if (tag == null || !tag.contains("fxData", Tag.TAG_COMPOUND)) return null;
+        var materials = tag.contains("libraryMaterials", Tag.TAG_LIST)
+                ? tag.getList("libraryMaterials", Tag.TAG_COMPOUND) : new net.minecraft.nbt.ListTag();
+        return restoreAndGetFxData(tag.getCompound("fxData"), materials);
+    }
+
+    /** Called by the render-thread baker; resource-provider writes must not run in prefetchSources' worker. */
+    private static CompoundTag restoreAndGetFxData(CompoundTag fxData, net.minecraft.nbt.ListTag materials) {
+        return materials.isEmpty() ? fxData
+                : com.lowdragmc.photon.gui.editor.FXProject.restoreLibraryMaterialsForFx(fxData, materials);
     }
 
     /** As the current code saves it, or the tag itself when it cannot be read back. */

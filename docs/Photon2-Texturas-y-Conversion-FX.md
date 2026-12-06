@@ -11,16 +11,19 @@ salen con el cuadriculado violeta o que faltan efectos en la lista.
 ```
 
 - `convert` lee **todas** las carpetas legacy que Photon conoce (el workspace, `ldlib2` y `ldlib`) y
-  escribe cada efecto como `assets/photon/fx/<nombre>.fx`.
+  escribe cada efecto en `assets/photon/fx/`, conservando las subcarpetas que tenía bajo `fx_old/`.
+  Así los FX con el mismo nombre de archivo no se pisan; por ejemplo, `combat/idle.fx` y
+  `ambient/idle.fx` pasan a IDs válidos `photon:combat/idle` y `photon:ambient/idle`.
 - Después imprime un informe: cuántos convirtió, cuáles **omitió y por qué** (normalmente «ya
   convertido») y cuáles fallaron con el error.
 - `convert status` no convierte nada: lista cada `.fx` que encuentra y si ya tiene gemelo convertido.
   Sirve para saber si un efecto que «falta» es que no se convirtió o es que no está en la carpeta.
 
 **Por qué antes no aparecían:** la conversión escribía `assets/photon/fx_old/<nombre>.fx` *dentro* de
-`assets/photon/fx/`, así que el id del efecto salía `photon:fx_old/<nombre>`. El selector pide
-`photon:<nombre>`, sin el segmento `fx_old/`, y por eso nunca lo encontraba. Ahora el destino es plano.
-Los resultados anidados que queden de partidas anteriores se reportan en el log, no se mueven solos.
+`assets/photon/fx/`, así que el id del efecto salía `photon:fx_old/<nombre>`. Ahora se elimina ese
+segmento reservado, pero se conserva el resto de la ruta; los IDs anidados son válidos y aparecen en
+el selector. Los resultados anidados que queden de partidas anteriores se reportan en el log —siguen
+siendo cargables—, no se mueven solos.
 
 Al terminar, si convirtió algo, **recarga los recursos solo** y te avisa en el chat
 (`Photon: recursos recargados, la lista de efectos está al día`; en inglés, `Photon: resources reloaded, the effect list is up to date`). No hace falta F3+T; si querés

@@ -56,23 +56,45 @@ public final class PhotonFXProjectSmokeTest {
     private static void verifyProjectShapedFxRecovers() throws Exception {
         var project = new FXProject();
         var emitter = new ParticleEmitter();
+        var materials = com.lowdragmc.photon.gui.editor.resource.MaterialResource.INSTANCE.getResourceInstance();
+        var global = materials.getGlobalProvider();
+        var materialPath = global.createSubPath("project_fx_recovery_" + java.util.UUID.randomUUID().toString().replace("-", ""));
+        var custom = new com.lowdragmc.photon.client.gameobject.emitter.data.material.TextureMaterial(
+                new ResourceLocation("photon", "textures/particle/ring.png"));
+        custom.setDiscardThreshold(0.42f);
+        emitter.config.renderer.getMaterials().get(0).setMaterial(
+                new com.lowdragmc.photon.client.gameobject.emitter.data.material.UIResourceMaterial(materialPath));
         project.getFx().getFxData().objects().add(emitter);
         var projectFile = Files.createTempFile("photon-recover-", ".fxproj");
         var fxFile = projectFile.resolveSibling(projectFile.getFileName().toString().replace(".fxproj", ".fx"));
         try {
+            if (!global.addResource(materialPath, custom)) {
+                throw new IllegalStateException("Could not create the project-shaped FX material fixture");
+            }
             FXProject.TYPE.saveProjectToFile(project, projectFile.toFile());
             Files.copy(projectFile, fxFile, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            var loaded = com.lowdragmc.photon.gui.editor.FXFileType.INSTANCE.loadProjectFromFile(fxFile.toFile());
-            if (!(loaded instanceof FXProject recovered) || recovered.getFx().getFxData().objects().isEmpty()) {
-                throw new IllegalStateException("A project saved over an .fx did not recover its objects");
-            }
+            global.removeResource(materialPath); // emulate a different install without the editor's global library
             var unwrapped = com.lowdragmc.photon.client.fx.FXHelper.applyVersionFixes(NbtIo.read(fxFile.toFile()));
+            if (unwrapped.contains("libraryMaterials", Tag.TAG_LIST)) {
+                unwrapped = FXProject.restoreLibraryMaterialsForFx(unwrapped,
+                        unwrapped.getList("libraryMaterials", Tag.TAG_COMPOUND));
+                unwrapped.remove("libraryMaterials");
+            }
             if (!unwrapped.contains("fxData", Tag.TAG_COMPOUND)
                     || unwrapped.getCompound("fxData").getList("fxObjects", Tag.TAG_COMPOUND).isEmpty()) {
                 throw new IllegalStateException("In-game load of a project-shaped .fx did not unwrap fxData");
             }
-            Photon.LOGGER.info("[fx-project-recover-smoke] a project saved over an .fx still loads");
+            if (!(materials.getResource(materialPath) instanceof com.lowdragmc.photon.client.gameobject.emitter.data.material.TextureMaterial restored)
+                    || Float.compare(restored.getDiscardThreshold(), 0.42f) != 0) {
+                throw new IllegalStateException("In-game load of a project-shaped .fx did not restore its embedded material");
+            }
+            var loaded = com.lowdragmc.photon.gui.editor.FXFileType.INSTANCE.loadProjectFromFile(fxFile.toFile());
+            if (!(loaded instanceof FXProject recovered) || recovered.getFx().getFxData().objects().isEmpty()) {
+                throw new IllegalStateException("A project saved over an .fx did not recover its objects");
+            }
+            Photon.LOGGER.info("[fx-project-recover-smoke] project-shaped .fx restores embedded materials and still loads");
         } finally {
+            global.removeResource(materialPath);
             Files.deleteIfExists(projectFile);
             Files.deleteIfExists(fxFile);
         }

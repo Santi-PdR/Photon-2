@@ -30,48 +30,56 @@ public final class MaterialPersistenceRegression {
     }
 
     public static void verify() throws Exception {
+        com.lowdragmc.photon.gui.editor.FXProjectMaterialRestoreRegression.verify();
         var instance = MaterialResource.INSTANCE.getResourceInstance();
         var global = instance.getGlobalProvider();
-        var path = global.createSubPath("persistence_smoke");
-
-        // 1. a created material reaches the disk and resolves through the library
-        var material = new TextureMaterial(Photon.id("textures/particle/ring.png"));
-        material.setDiscardThreshold(0.37f);
-        if (!global.addResource(path, material)) {
-            throw new IllegalStateException("could not create the persistence smoke material");
-        }
-        // FileResourceProvider.addResource writes the file immediately (its own write/serialize errors)
-        if (!(path instanceof FilePath filePath) || !filePath.getFile().isFile()) {
-            throw new IllegalStateException("a created material did not reach the disk: " + path.getPathWithType());
-        }
-        if (!(instance.getResource(path) instanceof TextureMaterial roundTrip)
-                || Float.compare(roundTrip.getDiscardThreshold(), 0.37f) != 0) {
-            throw new IllegalStateException("a created material did not round-trip through the library");
-        }
-
-        // 2. a project referencing it embeds the material payload
-        var project = new FXProject();
-        var emitter = new ParticleEmitter();
-        emitter.config.renderer.getMaterials().get(0).setMaterial(new UIResourceMaterial(path));
-        project.getFx().getFxData().objects().add(emitter);
+        var paths = new java.util.ArrayList<com.lowdragmc.lowdraglib2.editor.resource.IResourcePath>();
+        var prefix = "persistence_smoke_" + java.util.UUID.randomUUID().toString().replace("-", "");
+        var depth = 20; // longer than the former 16-hop snapshot limit
+        for (int i = 0; i < depth; i++) paths.add(global.createSubPath(prefix + "_" + i));
         var file = Files.createTempFile("photon-material-persistence-", ".fxproj");
         try {
+            // 1. a long reference chain reaches the library, ending in a real material on disk
+            var material = new TextureMaterial(Photon.id("textures/particle/ring.png"));
+            material.setDiscardThreshold(0.37f);
+            for (int i = depth - 1; i >= 0; i--) {
+                IMaterial value = i == depth - 1 ? material : new UIResourceMaterial(paths.get(i + 1));
+                if (!global.addResource(paths.get(i), value)) {
+                    throw new IllegalStateException("could not create material in the persistence smoke chain: " + i);
+                }
+            }
+            var finalPath = paths.get(depth - 1);
+            if (!(finalPath instanceof FilePath filePath) || !filePath.getFile().isFile()) {
+                throw new IllegalStateException("the final smoke material did not reach the disk: " + finalPath.getPathWithType());
+            }
+            if (!(instance.getResource(finalPath) instanceof TextureMaterial roundTrip)
+                    || Float.compare(roundTrip.getDiscardThreshold(), 0.37f) != 0) {
+                throw new IllegalStateException("the final smoke material did not round-trip through the library");
+            }
+
+            // 2. a project referencing it embeds every link, including the tail beyond the old limit
+            var project = new FXProject();
+            var emitter = new ParticleEmitter();
+            emitter.config.renderer.getMaterials().get(0).setMaterial(new UIResourceMaterial(paths.get(0)));
+            project.getFx().getFxData().objects().add(emitter);
             FXProject.TYPE.saveProjectToFile(project, file.toFile());
             var saved = NbtIo.read(file.toFile());
             var embedded = saved.getCompound("data").getList("libraryMaterials", Tag.TAG_COMPOUND);
-            if (embedded.isEmpty()) {
-                throw new IllegalStateException("a referenced user material was not embedded into the project");
+            if (embedded.size() != depth) {
+                throw new IllegalStateException("the project did not embed the entire material chain: " + embedded.size());
             }
 
-            // 3. with the library copy gone, loading the project heals the reference
-            global.removeResource(path);
-            if (instance.getResource(path) != null) {
-                throw new IllegalStateException("the smoke material is still resolvable after removal");
+            // 3. with every library copy gone, loading the project heals the complete chain
+            paths.forEach(global::removeResource);
+            for (var path : paths) {
+                if (instance.getResource(path) != null) {
+                    throw new IllegalStateException("a smoke material link is still resolvable after removal: " + path.getPathWithType());
+                }
             }
             var loaded = FXProject.TYPE.loadProjectFromFile(file.toFile());
-            if (!(instance.getResource(path) instanceof TextureMaterial healed)
+            if (!(instance.getResource(finalPath) instanceof TextureMaterial healed)
                     || Float.compare(healed.getDiscardThreshold(), 0.37f) != 0) {
-                throw new IllegalStateException("the project did not restore its missing material");
+                throw new IllegalStateException("the project did not restore the tail of its missing material chain");
             }
             if (!(loaded instanceof FXProject loadedProject)
                     || !(loadedProject.getFx().getFxData().objects().get(0) instanceof ParticleEmitter loadedEmitter)) {
@@ -79,13 +87,13 @@ public final class MaterialPersistenceRegression {
             }
             var slot = loadedEmitter.config.renderer.getMaterials().get(0).getMaterial();
             if (!(slot instanceof UIResourceMaterial reference) || reference.getRawMaterial() == IMaterial.MISSING) {
-                throw new IllegalStateException("the loaded project's material slot does not resolve");
+                throw new IllegalStateException("the loaded project's material chain does not resolve");
             }
         } finally {
-            // leave no library entry or temp file behind
-            global.removeResource(path);
+            // leave no library entries or temp file behind
+            paths.forEach(global::removeResource);
             Files.deleteIfExists(file);
         }
-        Photon.LOGGER.info("[material-persistence-smoke] created materials persist on disk and travel inside the project file");
+        Photon.LOGGER.info("[material-persistence-smoke] long user-material chains persist on disk and travel inside the project file");
     }
 }

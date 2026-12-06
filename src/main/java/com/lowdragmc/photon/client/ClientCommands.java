@@ -275,11 +275,12 @@ public class ClientCommands {
                         .toList();
                 feedback(Component.translatable("photon.command.convert.fx_count", effects.size()));
                 for (var effect : effects) {
-                    // by file name: that is where the conversion puts it, flat
-                    var target = destination.resolve(effect.getFileName().toString());
+                    // Share the converter's path mapping so nested IDs report their real destination.
+                    var target = FXCompat.convertedFile(root, effect, destination);
+                    var relative = root.toAbsolutePath().normalize().relativize(effect.toAbsolutePath().normalize());
                     feedback(Component.translatable(java.nio.file.Files.exists(target)
                             ? "photon.command.convert.converted_already" : "photon.command.convert.would_convert",
-                            effect.getFileName().toString()));
+                            relative.toString().replace('\\', '/')));
                 }
             } catch (java.io.IOException e) {
                 feedback(Component.translatable("photon.command.convert.unreadable", String.valueOf(e.getMessage())));

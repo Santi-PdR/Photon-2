@@ -227,31 +227,43 @@ public final class FXFileActions {
     }
 
     /**
-     * Every {@code .fxproj} under the projects folder, each named by its path there without the suffix — the name
-     * the one-project export suggests. The working copies {@code /photon fx editfx} writes under {@code editfx/}
+     * Every {@code .fxproj} under the configured project roots, named by its path under the first root that supplies it.
+     * The working copies {@code /photon fx editfx} writes under {@code editfx/}
      * are named by the effect they edit (its path), so exporting them into the pack they came from replaces it.
      */
     static List<ProjectCandidate> findProjects(File projectsDir) {
+        return findProjects(List.of(projectsDir));
+    }
+
+    /** Current workspace first, then the Photon 2 and Photon 1 asset trees older builds used for projects. */
+    static List<ProjectCandidate> findProjects(List<File> projectRoots) {
         var out = new ArrayList<ProjectCandidate>();
-        var root = projectsDir.getAbsoluteFile().toPath();
-        if (!Files.isDirectory(root)) return out;
+        var seenNames = new java.util.HashSet<String>();
         var suffix = FXProject.TYPE.getSuffix();
-        try (var walk = Files.walk(root)) {
-            walk.filter(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(suffix))
-                    .sorted()
-                    .forEach(path -> {
-                        var relative = root.relativize(path).toString().replace('\\', '/');
-                        var name = relative.substring(0, relative.length() - suffix.length());
-                        ResourceLocation edited = null;
-                        if (name.startsWith("editfx/")) {
-                            edited = FXProject.editFxIdFromProjectFile(path.toFile());
-                            if (edited == null) return; // not <namespace>/<path>: nothing it stands for
-                            name = edited.getPath();
-                        }
-                        out.add(new ProjectCandidate(path.toFile(), name, edited));
-                    });
-        } catch (java.io.IOException e) {
-            Photon.LOGGER.error("Could not list the projects in {}", projectsDir, e);
+        for (var projectsDir : projectRoots) {
+            var root = projectsDir.getAbsoluteFile().toPath().normalize();
+            if (!Files.isDirectory(root)) continue;
+            try (var walk = Files.walk(root)) {
+                walk.filter(path -> Files.isRegularFile(path) && path.getFileName().toString().endsWith(suffix))
+                        .sorted()
+                        .forEach(path -> {
+                            var relative = root.relativize(path).toString().replace('\\', '/');
+                            var name = relative.substring(0, relative.length() - suffix.length());
+                            ResourceLocation edited = null;
+                            if (name.startsWith("editfx/")) {
+                                edited = FXProject.editFxIdFromProjectFile(path.toFile());
+                                if (edited == null) return; // not <namespace>/<path>: nothing it stands for
+                                name = edited.getPath();
+                            }
+                            if (!seenNames.add(name)) {
+                                Photon.LOGGER.warn("Skipping duplicate FX project name {} from {}", name, path);
+                                return;
+                            }
+                            out.add(new ProjectCandidate(path.toFile(), name, edited));
+                        });
+            } catch (java.io.IOException e) {
+                Photon.LOGGER.error("Could not list the projects in {}", projectsDir, e);
+            }
         }
         return out;
     }
@@ -299,11 +311,15 @@ public final class FXFileActions {
      * carries the author's unsaved edits when it is the open project), and a project named like an {@code .fx} is
      * exported as that name, so the {@code .fx} would only be skipped as a name taken twice. Converted Photon 1
      * effects, {@code Export FX} output and effects edited in place all live as {@code .fx} under
-     * {@code photon/assets} (older ones under {@code ldlib2/assets}); a batch that listed only the projects left most
-     * of an author's effects behind ("only 20 exported, and only the .fxproj").
+     * {@code photon/assets} (older ones under {@code ldlib2/assets} and {@code ldlib/assets}); a batch that listed only
+     * the new workspace's projects left most of an author's effects behind ("only 20 exported, and only the .fxproj").
      */
     static List<ProjectCandidate> findCandidates(File projectsDir, List<File> assetRoots) {
-        var out = new ArrayList<>(findProjects(projectsDir));
+        return findCandidates(projectRoots(projectsDir), assetRoots);
+    }
+
+    static List<ProjectCandidate> findCandidates(List<File> projectRoots, List<File> assetRoots) {
+        var out = new ArrayList<>(findProjects(projectRoots));
         var covered = new java.util.HashSet<ResourceLocation>();
         var names = new java.util.HashSet<String>();
         for (var project : out) {
@@ -320,9 +336,30 @@ public final class FXFileActions {
         return out;
     }
 
-    /** The folders whose {@code assets/<namespace>/fx/*.fx} the batch export offers: the workspace, then the pre-workspace tree. */
+    /** The folders whose {@code assets/<namespace>/fx/*.fx} the batch export offers, newest first. */
     static List<File> workspaceAssetRoots() {
-        return List.of(PhotonPaths.getAssetsDir(), LDLib2.getAssetsDir());
+        return List.of(PhotonPaths.getAssetsDir(), LDLib2.getAssetsDir(), photon1AssetsRoot());
+    }
+
+    /** Projects written under the workspace or either older editor asset tree. */
+    static List<File> projectRoots(File projectsDir) {
+        return List.of(projectsDir, LDLib2.getAssetsDir(), photon1AssetsRoot());
+    }
+
+    private static File photon1AssetsRoot() {
+        return Platform.getGamePath().resolve("ldlib/assets").toFile();
+    }
+
+    /** Find the file backing a loaded FX id in the same order as the editor's mounted compatibility packs. */
+    static File findFxFile(ResourceLocation id, List<File> assetRoots) {
+        if (!PhotonPaths.isSafeAssetLocation(id)) {
+            throw new IllegalArgumentException("Unsafe FX resource location: " + id);
+        }
+        for (var assets : assetRoots) {
+            var file = fxFile(assets, id);
+            if (file.isFile()) return file;
+        }
+        return null;
     }
 
     private static void showExportAllFxPackDialog(Editor editor, @Nullable FXProject openProject) {
@@ -885,12 +922,8 @@ public final class FXFileActions {
             notify(editor, "photon.fx_instance", Component.translatable("photon.fx_instance.open_source.elsewhere", fx.toString()));
             return;
         }
-        var file = fxFile(PhotonPaths.getAssetsDir(), fx);
-        if (!file.isFile()) {
-            // Read existing projects created with earlier Photon 2 versions from LDLib2's tree.
-            file = fxFile(LDLib2.getAssetsDir(), fx);
-        }
-        if (!file.isFile()) {
+        var file = findFxFile(fx, workspaceAssetRoots());
+        if (file == null) {
             notify(editor, "photon.fx_instance", Component.translatable("photon.fx_instance.open_source.elsewhere", fx.toString()));
             return;
         }

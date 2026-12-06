@@ -551,7 +551,9 @@ jobs:
             '[slider-drag-smoke] pressing and dragging the bloom slider moved it continuously'
             '[editor-open] FXEditor built in'
             '[material-reference-cycle-smoke] resource material chains resolve and cycles fall back safely'
-            '[material-persistence-smoke] created materials persist on disk and travel inside the project file'
+            '[material-persistence-smoke] long user-material chains persist on disk and travel inside the project file'
+            '[fxproject-packed-path-smoke] same-named and cyclic packed resources stay distinct, self-contained and inside the project folder'
+            '[nested-fx-compat-smoke] nested FX IDs stay valid, same-named legacy effects both convert, only fx_old leftovers are listed'
             '[fxpack-stall-watchdog-smoke] stalled server pack transfers are swept and live ones survive'
             '[private-fx-upload-timeout-smoke] unanswered prompts and stalled or trickle uploads expire at bounded deadlines'
             '[fxpack-watcher-smoke] copied, same-size replaced and removed packs each owe one reload once they stop changing, kept until a reload covers it'
@@ -944,7 +946,7 @@ jobs:
         shell: bash
         run: |
           grep -Fq '[fx-open-no-write-smoke] opening an .fx does not write a project' "$RUNNER_TEMP/photon-client.log"
-          grep -Fq '[fx-project-recover-smoke] a project saved over an .fx still loads' "$RUNNER_TEMP/photon-client.log"
+          grep -Fq '[fx-project-recover-smoke] project-shaped .fx restores embedded materials and still loads' "$RUNNER_TEMP/photon-client.log"
 
       - name: Require FX pack and loose-texture path safety
         shell: bash
@@ -973,7 +975,7 @@ jobs:
           grep -Fq '[aratrail-inherit-duration-smoke] an Ara trail takes the parent duration and drops it on reset' "$RUNNER_TEMP/photon-client.log"
           grep -Fq '[audio-source-release-smoke] a broken mp3, aac and m4a are refused with their file released' "$RUNNER_TEMP/photon-client.log"
           grep -Fq '[audio-3d-remove-smoke] a 3D clip plays from the effect and fades over its range, the on-remove sound starts once per removal, and an unforced remove fades the effect out' "$RUNNER_TEMP/photon-client.log"
-          grep -Fq '[export-all-fxpack-smoke] every saved project and workspace .fx is exported into one pack under its path, editfx copies under the effect they edit, a name taken twice skipped' "$RUNNER_TEMP/photon-client.log"
+          grep -Fq '[export-all-fxpack-smoke] saved, Photon 2 and Photon 1 projects plus .fx files from photon/assets, ldlib2/assets and ldlib/assets export once; editfx copies and duplicate names are handled' "$RUNNER_TEMP/photon-client.log"
           grep -Fq '[prewarm-bound-smoke] a looping emitter pre-simulates at most 1200 ticks' "$RUNNER_TEMP/photon-client.log"
           grep -Fq '[fxpack-watcher-smoke] copied, same-size replaced and removed packs each owe one reload once they stop changing, kept until a reload covers it' "$RUNNER_TEMP/photon-client.log"
           grep -Fq '[fxpack-watcher-mount-smoke] a pack copied into photon/fxpacks was mounted by the folder watcher without F3+T' "$RUNNER_TEMP/photon-client.log"

@@ -344,6 +344,11 @@ public class FXHelper {
     @Nullable
     private static FX deserialize(ResourceLocation fxLocation, CompoundTag tag) {
         try {
+            if (tag.contains("libraryMaterials", Tag.TAG_LIST)) {
+                tag = FXProject.restoreLibraryMaterialsForFx(tag,
+                        tag.getList("libraryMaterials", Tag.TAG_COMPOUND));
+                tag.remove("libraryMaterials");
+            }
             var fx = new FX();
             fx.setFxLocation(fxLocation);
             fx.deserializeNBT(Platform.getFrozenRegistry(), tag);
