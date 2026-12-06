@@ -44,8 +44,10 @@ public final class ClientFxPackSync {
         thread.setDaemon(true);
         return thread;
     });
-    /** Touched at every IO task start and end: while the IO thread works, a quiet transfer is not a stall. */
+    /** Last IO task transition; paired with {@link #ioBusy} to distinguish idle time from long-running work. */
     private static final AtomicLong IO_ACTIVITY = new AtomicLong();
+    /** The single IO worker may process a large pack for longer than the transfer timeout. */
+    private static volatile boolean ioBusy;
     /** No chunk arrivals and no IO work for this long means the server stopped answering. */
     static final long STALL_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(120);
     private static final ScheduledExecutorService WATCHDOG = Executors.newSingleThreadScheduledExecutor(task -> {
@@ -72,11 +74,13 @@ public final class ClientFxPackSync {
 
     private static void submitIO(Runnable task) {
         IO.execute(() -> {
+            ioBusy = true;
             IO_ACTIVITY.set(System.nanoTime());
             try {
                 task.run();
             } finally {
                 IO_ACTIVITY.set(System.nanoTime());
+                ioBusy = false;
             }
         });
     }
@@ -85,7 +89,7 @@ public final class ClientFxPackSync {
         if (sweepSuspended) return;
         var session = activeSession;
         if (session == null) return;
-        sweepStalled(session, System.nanoTime(), IO_ACTIVITY.get());
+        sweepStalled(session, System.nanoTime(), IO_ACTIVITY.get(), ioBusy);
     }
 
     /** Set while a regression drives {@link #sweepStalled} with fabricated times, so the live
@@ -93,9 +97,13 @@ public final class ClientFxPackSync {
     static volatile boolean sweepSuspended;
 
     /** Fail every transfer of {@code session} that has seen no activity for the timeout while the IO
-     *  thread was idle. Package-private so the stall sweep is testable without a server. */
+     *  thread is idle. Package-private so the stall sweep is testable without a server. */
     static void sweepStalled(SyncSession session, long nowNanos, long ioActivityNanos) {
-        if (nowNanos - ioActivityNanos < STALL_TIMEOUT_NANOS) return;
+        sweepStalled(session, nowNanos, ioActivityNanos, false);
+    }
+
+    static void sweepStalled(SyncSession session, long nowNanos, long ioActivityNanos, boolean ioBusy) {
+        if (ioBusy || nowNanos - ioActivityNanos < STALL_TIMEOUT_NANOS) return;
         for (var transfer : List.copyOf(session.transfers.values())) {
             if (nowNanos - transfer.lastActivity < STALL_TIMEOUT_NANOS) continue;
             failStalled(session, transfer);

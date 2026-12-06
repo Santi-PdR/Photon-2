@@ -49,14 +49,15 @@ public final class FxPackStallRegression {
             if (!session.transfers.containsKey("bb")) {
                 throw new IllegalStateException("the live transfer was swept with the stalled one");
             }
-            // a busy IO thread explains the quiet: even a stale transfer is not swept mid-work
+            // A long-running IO task can outlast the transfer timeout; its start timestamp is stale,
+            // but the transfer must not be deleted while the worker is still reading or validating it.
             fresh.lastActivity = now - 2 * timeout;
-            ClientFxPackSync.sweepStalled(session, now, now);
+            ClientFxPackSync.sweepStalled(session, now, now - 2 * timeout, true);
             if (!session.transfers.containsKey("bb")) {
-                throw new IllegalStateException("a transfer was swept while the IO thread was busy");
+                throw new IllegalStateException("a transfer was swept while the IO worker was still busy");
             }
-            // with the IO thread idle again, the stale one goes too and the session completes
-            ClientFxPackSync.sweepStalled(session, now, now - 2 * timeout);
+            // with the IO worker idle again, the stale one goes too and the session completes
+            ClientFxPackSync.sweepStalled(session, now, now - 2 * timeout, false);
             if (!session.transfers.isEmpty()) {
                 throw new IllegalStateException("the stale transfer survived the second sweep");
             }
