@@ -237,7 +237,7 @@ public final class FXProjectConverter {
         }
 
         @Nullable
-        private String unpack(ResourceLocation location) throws IOException {
+        String unpack(ResourceLocation location) throws IOException {
             var done = unpacked.get(location);
             if (done != null) return done;
             var bytes = source.read(location);

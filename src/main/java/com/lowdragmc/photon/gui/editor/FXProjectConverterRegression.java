@@ -60,11 +60,10 @@ public final class FXProjectConverterRegression {
             }
 
             // Even a crafted location must not let a resource copy escape the sibling directory.
-            var traversal = new CompoundTag();
-            traversal.putString("unsafe", new FilePath(new ResourceLocation("photon_fx", "../outside.nbt")).getPathWithType());
             var rejected = false;
             try {
-                new FXProjectConverter.Unpacker(FXProjectConverterRegression::payload, directory.toFile()).rewrite(traversal);
+                new FXProjectConverter.Unpacker(FXProjectConverterRegression::payload, directory.toFile())
+                        .unpack(new ResourceLocation("photon_fx", "../outside.nbt"));
             } catch (IOException expected) {
                 rejected = true;
             }
