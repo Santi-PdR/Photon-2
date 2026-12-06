@@ -251,7 +251,7 @@ public final class FXFileActions {
                             var name = relative.substring(0, relative.length() - suffix.length());
                             ResourceLocation edited = null;
                             if (name.startsWith("editfx/")) {
-                                edited = FXProject.editFxIdFromProjectFile(path.toFile());
+                                edited = FXProject.editFxIdFromProjectFile(path.toFile(), projectsDir);
                                 if (edited == null) return; // not <namespace>/<path>: nothing it stands for
                                 name = edited.getPath();
                             }

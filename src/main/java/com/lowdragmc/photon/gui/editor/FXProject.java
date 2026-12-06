@@ -323,8 +323,12 @@ public class FXProject implements IProject {
      */
     @Nullable
     static ResourceLocation editFxIdFromProjectFile(java.io.File file) {
+        return editFxIdFromProjectFile(file, PhotonPaths.getProjectsDir());
+    }
+
+    static ResourceLocation editFxIdFromProjectFile(java.io.File file, java.io.File projectsRoot) {
         try {
-            var projects = PhotonPaths.getProjectsDir().getCanonicalFile().toPath();
+            var projects = projectsRoot.getCanonicalFile().toPath();
             var rel = projects.relativize(file.getCanonicalFile().toPath()).toString().replace('\\', '/');
             if (!rel.startsWith("editfx/") || !rel.endsWith(".fxproj")) return null;
             var rest = rel.substring("editfx/".length(), rel.length() - ".fxproj".length());

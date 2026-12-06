@@ -4,7 +4,6 @@ import com.lowdragmc.lowdraglib2.Platform;
 import com.lowdragmc.photon.Photon;
 import com.lowdragmc.photon.client.fx.FX;
 import com.lowdragmc.photon.client.fx.fxpack.FXPacks;
-import com.lowdragmc.photon.client.util.PhotonPaths;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtIo;
@@ -37,7 +36,7 @@ public final class ExportAllRegression {
     }
 
     public static void verify(FXProject source) throws Exception {
-        var projectsDir = PhotonPaths.getProjectsDir().getAbsoluteFile().toPath();
+        var projectsDir = Files.createTempDirectory("photon-export-all-projects-");
         var batchDir = projectsDir.resolve("smoke-export-all");
         var nestedDir = batchDir.resolve("nested");
         var editfxDir = projectsDir.resolve("editfx").resolve("smoke_all").resolve("deep");
@@ -155,7 +154,7 @@ public final class ExportAllRegression {
             for (var folder : List.of(nestedDir, batchDir, editfxDir, editfxDir.getParent(), editfxDir.getParent().getParent(), packDir,
                     workspaceFx.resolve("deep"), workspaceFx.resolve("smoke-export-all"), workspaceFx, workspaceFx.getParent(),
                     workspaceFx.getParent().getParent(), olderFx, olderFx.getParent(), olderFx.getParent().getParent(),
-                    photon1Fx, photon1Fx.getParent(), photon1Assets, photon1Projects, photon2Projects, assetsDir)) {
+                    photon1Fx, photon1Fx.getParent(), photon1Assets, photon1Projects, photon2Projects, assetsDir, projectsDir)) {
                 deleteIfEmpty(folder);
             }
         }
