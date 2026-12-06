@@ -2,7 +2,9 @@ package com.lowdragmc.photon.gui.editor;
 
 import com.lowdragmc.lowdraglib2.editor.project.IProject;
 import com.lowdragmc.lowdraglib2.editor.project.ProjectType;
+import com.lowdragmc.lowdraglib2.editor.resource.BuiltinPath;
 import com.lowdragmc.lowdraglib2.editor.resource.ColorsResource;
+import com.lowdragmc.lowdraglib2.editor.resource.IResourcePath;
 import com.lowdragmc.lowdraglib2.editor.resource.Resources;
 import com.lowdragmc.photon.client.PhotonIcons;
 import com.lowdragmc.photon.client.util.PhotonPaths;
@@ -10,6 +12,8 @@ import com.lowdragmc.photon.client.fx.FX;
 import com.lowdragmc.photon.client.fx.FXRuntime;
 import com.lowdragmc.photon.client.fx.instance.InstanceIds;
 import com.lowdragmc.photon.client.gameobject.emitter.data.fixer.PhotonFXProjectDataFixer;
+import com.lowdragmc.photon.client.gameobject.emitter.data.material.IMaterial;
+import com.lowdragmc.photon.client.gameobject.emitter.data.material.UIResourceMaterial;
 import com.lowdragmc.photon.gui.editor.resource.PhotonShaderFunctionGraphResource;
 import com.lowdragmc.photon.gui.editor.resource.FullscreenShaderGraphResource;
 import com.lowdragmc.photon.gui.editor.resource.RenderGraphResource;
@@ -142,9 +146,7 @@ public class FXProject implements IProject {
         if (replacePlayable != null) {
             data.putString("replacePlayable", replacePlayable.toString());
         }
-        if (replacePlayable != null) {
-            data.putString("replacePlayable", replacePlayable.toString());
-        }
+        embedLibraryMaterials(data);
         return data;
     }
 
@@ -156,9 +158,163 @@ public class FXProject implements IProject {
             var id = ResourceLocation.tryParse(ids.getString(i));
             if (PhotonPaths.isSafeAssetLocation(id)) knownAs.add(id);
         }
+        restoreLibraryMaterials(nbt);
         fx.deserializeNBT(provider, nbt.getCompound("fx"), knownAs);
         setReplacePlayable(nbt.contains("replacePlayable", Tag.TAG_STRING)
                 ? ResourceLocation.tryParse(nbt.getString("replacePlayable")) : null);
+    }
+
+    /**
+     * Materials one creates in the editor live in the resource library (the global file provider), and
+     * every material slot in the fx only references one by path. A project shared to another machine —
+     * or opened after the library file is gone — resolved those references to the missing material and
+     * the fx silently lost its look. Snapshot every referenced non-builtin material (following
+     * {@link UIResourceMaterial} chains) into the project file; {@link #restoreLibraryMaterials}
+     * re-registers any that no longer resolve on load.
+     */
+    private void embedLibraryMaterials(CompoundTag data) {
+        var embedded = new ListTag();
+        collectMaterials(data.getCompound("fx"), embedded, new HashSet<>());
+        if (!embedded.isEmpty()) data.put("libraryMaterials", embedded);
+    }
+
+    private static void collectMaterials(Tag tag, ListTag out, Set<String> seen) {
+        if (tag instanceof CompoundTag compound) {
+            if ("ui_resource_material".equals(compound.getString("type")) && compound.contains("data", Tag.TAG_COMPOUND)) {
+                embedChain(compound.getCompound("data").getString("resourcePath"), out, seen);
+            }
+            for (var key : compound.getAllKeys()) collectMaterials(compound.get(key), out, seen);
+        } else if (tag instanceof ListTag list) {
+            for (var child : list) collectMaterials(child, out, seen);
+        }
+    }
+
+    private static void embedChain(String pathString, ListTag out, Set<String> seen) {
+        var instance = MaterialResource.INSTANCE.getResourceInstance();
+        var path = IResourcePath.parse(pathString);
+        // Iterative traversal with a visited set preserves long chains and terminates safely on cycles.
+        while (path != null && !(path instanceof BuiltinPath)) {
+            if (!seen.add(path.getPathWithType())) return;
+            var material = instance.getResource(path);
+            if (material == null) return; // not in the library: nothing to embed
+            var wrapper = material.serializeWrapper();
+            if (wrapper == null) return;
+            var entry = new CompoundTag();
+            entry.putString("path", path.getPathWithType());
+            entry.put("material", wrapper);
+            out.add(entry);
+            path = material instanceof UIResourceMaterial reference ? reference.getResourcePath() : null;
+        }
+    }
+
+    /**
+     * Re-register embedded materials whose library copy no longer resolves. The local library always
+     * wins; an embedded copy is only used to heal a reference that would otherwise fall back to the
+     * missing material. When the saved path is not writable here (it points into another machine's
+     * game directory), the material gets a fresh home in this machine's global library and the fx's
+     * references are repointed at it before the objects deserialize. Used for editor projects and
+     * project-shaped legacy {@code .fx} definitions.
+     */
+    public static void restoreLibraryMaterials(CompoundTag data) {
+        if (!data.contains("libraryMaterials", Tag.TAG_LIST)) return;
+        var instance = MaterialResource.INSTANCE.getResourceInstance();
+        var global = instance.getGlobalProvider();
+        var embedded = data.getList("libraryMaterials", Tag.TAG_COMPOUND);
+        var remappedPaths = new java.util.LinkedHashMap<String, String>();
+        var restoredPaths = new HashSet<String>();
+        // Snapshots are collected from each reference toward its terminal material. Restore in reverse
+        // so simple chains are available tail-first; a second pass below handles shared children across
+        // separate branches after every relocated path is known.
+        for (int i = embedded.size() - 1; i >= 0; i--) {
+            var compound = embedded.getCompound(i);
+            var path = IResourcePath.parse(compound.getString("path"));
+            if (path == null || path instanceof BuiltinPath) continue;
+            var originalPath = path.getPathWithType();
+            if (instance.getResource(path) != null) {
+                remappedPaths.put(originalPath, originalPath); // the local library wins
+                continue;
+            }
+            var material = IMaterial.deserializeWrapper(compound.getCompound("material"));
+            var restoredAt = path;
+            if (!global.addResource(path, material)) {
+                // The saved path can belong to another installation, but a same-named local library
+                // entry may already occupy the first fallback name. Never let that collision make the
+                // embedded snapshot disappear: choose a free name just as the resource browser does.
+                restoredAt = addRestoredMaterial(global, path.getResourceName(), material);
+                if (restoredAt == null) continue;
+            }
+            var restoredPath = restoredAt.getPathWithType();
+            remappedPaths.put(originalPath, restoredPath);
+            restoredPaths.add(originalPath);
+            com.lowdragmc.photon.Photon.LOGGER.info("Restored missing project material {} as {}", originalPath, restoredPath);
+        }
+        // A later branch can point at a shared snapshot that was seen earlier in the embedded list.
+        // Once every destination is known, rewrite and re-save all restored wrappers so no branch
+        // keeps a foreign child path merely because that child was processed later in pass one.
+        for (var entry : embedded) {
+            var compound = (CompoundTag) entry;
+            var originalPath = compound.getString("path");
+            if (!restoredPaths.contains(originalPath)) continue;
+            var target = IResourcePath.parse(remappedPaths.get(originalPath));
+            if (target == null) continue;
+            var wrapper = compound.getCompound("material").copy();
+            remappedPaths.forEach((from, to) -> rewriteReferences(wrapper, from, to));
+            var material = IMaterial.deserializeWrapper(wrapper);
+            if (!global.addResource(target, material)) {
+                com.lowdragmc.photon.Photon.LOGGER.warn("Could not finalize restored project material {} at {}",
+                        originalPath, target.getPathWithType());
+            }
+        }
+        remappedPaths.forEach((from, to) -> {
+            if (!from.equals(to)) rewriteReferences(data.getCompound("fx"), from, to);
+        });
+    }
+
+    @Nullable
+    static IResourcePath addRestoredMaterial(
+            com.lowdragmc.lowdraglib2.editor.resource.IResourceProvider<IMaterial> global,
+            String resourceName, IMaterial material) {
+        for (int suffix = 0; suffix < 10_000; suffix++) {
+            var candidateName = suffix == 0 ? resourceName : resourceName + "_" + suffix;
+            var candidate = global.createSubPath(candidateName);
+            if (global.hasResource(candidate)) continue;
+            if (global.addResource(candidate, material)) return candidate;
+        }
+        com.lowdragmc.photon.Photon.LOGGER.warn("Could not restore project material {}; no free global library path was available",
+                resourceName);
+        return null;
+    }
+
+    /** Restore snapshots attached to an unwrapped .fx root, rewriting references if the original path is occupied. */
+    public static CompoundTag restoreLibraryMaterialsForFx(CompoundTag fx, ListTag embedded) {
+        if (embedded.isEmpty()) return fx;
+        var data = new CompoundTag();
+        data.put("fx", fx);
+        data.put("libraryMaterials", embedded.copy());
+        restoreLibraryMaterials(data);
+        return data.getCompound("fx");
+    }
+
+    private static void rewriteReferences(Tag tag, String from, String to) {
+        if (tag instanceof CompoundTag compound) {
+            for (var key : compound.getAllKeys()) {
+                var child = compound.get(key);
+                if (child instanceof StringTag string && from.equals(string.getAsString())) {
+                    compound.putString(key, to);
+                } else {
+                    rewriteReferences(child, from, to);
+                }
+            }
+        } else if (tag instanceof ListTag list) {
+            for (int i = 0; i < list.size(); i++) {
+                var child = list.get(i);
+                if (child instanceof StringTag string && from.equals(string.getAsString())) {
+                    list.set(i, StringTag.valueOf(to));
+                } else {
+                    rewriteReferences(child, from, to);
+                }
+            }
+        }
     }
 
     /**
@@ -167,8 +323,12 @@ public class FXProject implements IProject {
      */
     @Nullable
     static ResourceLocation editFxIdFromProjectFile(java.io.File file) {
+        return editFxIdFromProjectFile(file, PhotonPaths.getProjectsDir());
+    }
+
+    static ResourceLocation editFxIdFromProjectFile(java.io.File file, java.io.File projectsRoot) {
         try {
-            var projects = PhotonPaths.getProjectsDir().getCanonicalFile().toPath();
+            var projects = projectsRoot.getCanonicalFile().toPath();
             var rel = projects.relativize(file.getCanonicalFile().toPath()).toString().replace('\\', '/');
             if (!rel.startsWith("editfx/") || !rel.endsWith(".fxproj")) return null;
             var rest = rel.substring("editfx/".length(), rel.length() - ".fxproj".length());

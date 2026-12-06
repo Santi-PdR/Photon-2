@@ -5,6 +5,7 @@ import com.lowdragmc.lowdraglib2.LDLib2;
 import com.lowdragmc.photon.Photon;
 import com.lowdragmc.photon.gui.editor.FXProject;
 import net.minecraft.nbt.*;
+import net.minecraft.network.chat.Component;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -33,7 +34,7 @@ public class FXCompat {
      * @param failed    files that threw, with the reason
      * @param sources   the folders that were read, so an empty run says where it looked
      */
-    public record Report(int converted, List<String> skipped, List<String> failed, List<String> sources) {
+    public record Report(int converted, List<Component> skipped, List<Component> failed, List<String> sources) {
         public static Report empty() {
             return new Report(0, List.of(), List.of(), List.of());
         }
@@ -48,12 +49,16 @@ public class FXCompat {
             return new Report(converted + other.converted, mergedSkipped, mergedFailed, mergedSources);
         }
 
-        /** Everything worth showing, converted first: a player who asked for a conversion wants the whole story. */
-        public List<String> lines() {
-            var lines = new ArrayList<String>();
-            lines.add("converted " + converted + " effect(s) from " + (sources.isEmpty() ? "no folder" : String.join(", ", sources)));
-            for (var failure : failed) lines.add("failed: " + failure);
-            for (var skip : skipped) lines.add("skipped: " + skip);
+        /**
+         * Everything worth showing, converted first: a player who asked for a conversion wants the whole story.
+         * Chat components, so the player reads them in their own language.
+         */
+        public List<Component> lines() {
+            var lines = new ArrayList<Component>();
+            lines.add(Component.translatable("photon.command.convert.summary", converted, sources.isEmpty()
+                    ? Component.translatable("photon.command.convert.no_folder") : Component.literal(String.join(", ", sources))));
+            for (var failure : failed) lines.add(Component.translatable("photon.command.convert.failed", failure));
+            for (var skip : skipped) lines.add(Component.translatable("photon.command.convert.skipped", skip));
             return lines;
         }
     }
@@ -79,19 +84,18 @@ public class FXCompat {
     }
 
     /**
-     * Effects an older build wrote under a subfolder of the destination ({@code fx/fx_old/matrix.fx}) are invisible to
-     * the picker: their id carries the subfolder. They are reported rather than moved, because a folder the author
-     * made on purpose must not be rewritten silently.
+     * An older conversion left some files under {@code fx/fx_old/}. They still load under their nested IDs; report
+     * only that known legacy folder, never ordinary nested FX which are valid and listed by the picker.
      */
-    private static Report reportNestedLeftovers(Path destination) {
-        var skipped = new ArrayList<String>();
-        if (!Files.isDirectory(destination)) return Report.empty();
-        try (var paths = Files.walk(destination)) {
+    static Report reportNestedLeftovers(Path destination) {
+        var skipped = new ArrayList<Component>();
+        var oldOutput = destination.resolve("fx_old");
+        if (!Files.isDirectory(oldOutput)) return Report.empty();
+        try (var paths = Files.walk(oldOutput)) {
             paths.filter(Files::isRegularFile)
                     .filter(path -> path.getFileName().toString().endsWith(".fx"))
-                    .filter(path -> path.getParent() != null && !path.getParent().equals(destination))
-                    .forEach(path -> skipped.add(path.getFileName() + ": sits in a subfolder of the effect folder, "
-                            + "so its id has an extra path segment and the picker cannot list it"));
+                    .forEach(path -> skipped.add(Component.translatable("photon.command.convert.skipped.nested",
+                            destination.relativize(path).toString().replace('\\', '/'))));
         } catch (IOException ignored) {
             // nothing to report
         }
@@ -99,11 +103,11 @@ public class FXCompat {
     }
 
     /**
-     * Where converted effects go: {@code assets/photon/fx/<name>.fx}, which is the id {@code photon:<name>} that
-     * {@code FXHelper.listAllFX} reads. This is deliberately <em>not</em> the folder the source sits in
-     * ({@code assets/photon/fx_old}): converting in place used to write {@code assets/photon/fx_old/<name>.fx} into
-     * {@code assets/photon/fx/}, i.e. the effect's id came out as {@code photon:fx_old/<name>} and the picker, whose id
-     * has no {@code fx_old/} segment, never listed it. Every legacy root now converts to the same place, flat.
+     * Where converted effects go: {@code assets/photon/fx/<name>.fx}, which {@code FXHelper.fileLocation} reads and
+     * {@link FXHelper#listAllFX()} indexes. It is deliberately not the source
+     * folder ({@code assets/photon/fx_old}), which lies outside the {@code fx/} resource tree and is not loadable as
+     * an effect. Paths beneath each legacy root are preserved below this destination, so nested IDs remain valid
+     * and distinct files with the same leaf name do not overwrite one another.
      */
     public static Path destination() {
         return PhotonPaths.getAssetsDir().toPath().resolve("photon/fx");
@@ -119,21 +123,34 @@ public class FXCompat {
         return roots.stream().distinct().toList();
     }
 
+    /** The destination path for one legacy file, dropping the legacy root but preserving its nested FX ID. */
+    public static Path convertedFile(Path source, Path effect, Path destination) throws IOException {
+        var sourceRoot = source.toAbsolutePath().normalize();
+        var sourceFile = effect.toAbsolutePath().normalize();
+        if (!sourceFile.startsWith(sourceRoot)) throw new IOException("legacy FX is outside its source root: " + effect);
+        var destinationRoot = destination.toAbsolutePath().normalize();
+        var target = destinationRoot.resolve(sourceRoot.relativize(sourceFile)).normalize();
+        if (!target.startsWith(destinationRoot)) throw new IOException("unsafe legacy FX path: " + effect);
+        return target;
+    }
+
     /** Convert a legacy tree without overwriting any existing Photon 2 effects. */
     public static Report convertFX(Path source, Path destination) {
-        var skipped = new ArrayList<String>();
-        var failed = new ArrayList<String>();
+        var skipped = new ArrayList<Component>();
+        var failed = new ArrayList<Component>();
         if (!Files.isDirectory(source)) return Report.empty();
         AtomicInteger count = new AtomicInteger();
         try (var paths = Files.walk(source)) {
             paths.filter(Files::isRegularFile).filter(path -> path.getFileName().toString().endsWith(".fx")).forEach(path -> {
+                var relative = source.toAbsolutePath().normalize().relativize(path.toAbsolutePath().normalize());
+                var shown = relative.toString().replace('\\', '/');
                 try {
-                    // by file name, not by the path under the legacy root: nested folders under fx_old used to leak
-                    // into the id (photon:fx_old/matrix) and make the effect unreachable from the picker
-                    var target = destination.resolve(path.getFileName().toString());
+                    // Drop the legacy fx_old root, but preserve its relative hierarchy: nested FX IDs are valid,
+                    // and flattening here silently collided on common leaf names such as idle.fx or hit.fx.
+                    var target = convertedFile(source, path, destination);
                     if (Files.exists(target)) {
-                        var reason = path.getFileName() + ": already converted (" + target.getFileName() + " exists)";
-                        skipped.add(reason);
+                        skipped.add(Component.translatable("photon.command.convert.skipped.exists", shown,
+                                target.getFileName().toString()));
                         Photon.LOGGER.warn("Skipping Photon 1 FX {}: destination already exists", path);
                         return;
                     }
@@ -143,8 +160,7 @@ public class FXCompat {
                         photon1FX = FXHelper.readNbt(input);
                     }
                     if (!isLegacyEffect(photon1FX)) {
-                        var reason = path.getFileName() + ": not a Photon 1 effect";
-                        skipped.add(reason);
+                        skipped.add(Component.translatable("photon.command.convert.skipped.not_legacy", shown));
                         Photon.LOGGER.warn("Skipping {}: not a recognized Photon 1 effect", path);
                         return;
                     }
@@ -155,14 +171,13 @@ public class FXCompat {
                     count.getAndIncrement();
                 }
                 catch(Exception e){
-                    var reason = path.getFileName() + ": " + e.getClass().getSimpleName()
-                            + (e.getMessage() == null ? "" : " (" + e.getMessage() + ")");
-                    failed.add(reason);
+                    failed.add(Component.literal(shown + ": " + e.getClass().getSimpleName()
+                            + (e.getMessage() == null ? "" : " (" + e.getMessage() + ")")));
                     Photon.LOGGER.error("Failed to convert Photon 1 FX {}", path, e);
                 }
             });
         } catch (IOException e) {
-            failed.add(source + ": " + e.getClass().getSimpleName());
+            failed.add(Component.literal(source + ": " + e.getClass().getSimpleName()));
             Photon.LOGGER.error("Failed to read Photon 1 FX directory {}", source, e);
         }
         return new Report(count.get(), List.copyOf(skipped), List.copyOf(failed), List.of(source.toString()));

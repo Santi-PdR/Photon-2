@@ -31,7 +31,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -121,6 +120,10 @@ public final class FXProjectConverter {
                                   @Nullable ResourceLocation knownAs) throws Exception {
         boolean hasEmbeddedLegacyResources = fxTag.contains("resources", Tag.TAG_COMPOUND);
         var tag = FXHelper.applyVersionFixes(fxTag);
+        if (tag.contains("libraryMaterials", Tag.TAG_LIST)) {
+            tag = FXProject.restoreLibraryMaterialsForFx(tag, tag.getList("libraryMaterials", Tag.TAG_COMPOUND));
+            tag.remove("libraryMaterials");
+        }
         List<String> warnings = new ArrayList<>();
         if (hasEmbeddedLegacyResources) {
             warnings.add("the Photon 1 editor's embedded resource library is not available in Photon 2; external textures, models, and shaders must be installed or packed separately");
@@ -161,7 +164,7 @@ public final class FXProjectConverter {
     }
 
     @FunctionalInterface
-    private interface LibrarySource {
+    interface LibrarySource {
         byte @Nullable [] read(ResourceLocation location) throws IOException;
     }
 
@@ -181,19 +184,18 @@ public final class FXProjectConverter {
         return null;
     }
 
-    private static final class Unpacker {
+    static final class Unpacker {
         private final LibrarySource source;
         private final File directory;
         private final Map<ResourceLocation, String> unpacked = new HashMap<>();
-        private final Set<ResourceLocation> inProgress = new HashSet<>();
         private final List<String> warnings = new ArrayList<>();
 
-        private Unpacker(LibrarySource source, File directory) {
+        Unpacker(LibrarySource source, File directory) {
             this.source = source;
             this.directory = directory;
         }
 
-        private void rewrite(CompoundTag tag) throws IOException {
+        void rewrite(CompoundTag tag) throws IOException {
             for (var key : List.copyOf(tag.getAllKeys())) {
                 if (tag.get(key) instanceof StringTag string) {
                     var local = unpackReference(string.getAsString());
@@ -235,29 +237,30 @@ public final class FXProjectConverter {
         }
 
         @Nullable
-        private String unpack(ResourceLocation location) throws IOException {
+        String unpack(ResourceLocation location) throws IOException {
             var done = unpacked.get(location);
             if (done != null) return done;
-            if (!inProgress.add(location)) return null; // a cycle: the inner reference stays packed
-            try {
-                var bytes = source.read(location);
-                if (bytes == null) {
-                    warnings.add("library resource %s is missing, the reference to it was kept".formatted(location));
-                    return null;
-                }
-                var tag = NbtIo.read(new DataInputStream(new ByteArrayInputStream(bytes)));
-                // graphs reference subgraphs and textures of their own
-                rewrite(tag);
-                var path = location.getPath();
-                var file = new File(directory, path.substring(path.lastIndexOf('/') + 1));
-                Files.createDirectories(directory.toPath());
-                NbtIo.write(tag, file);
-                var reference = new FilePath(file).getPathWithType();
-                unpacked.put(location, reference);
-                return reference;
-            } finally {
-                inProgress.remove(location);
+            var bytes = source.read(location);
+            if (bytes == null) {
+                warnings.add("library resource %s is missing, the reference to it was kept".formatted(location));
+                return null;
             }
+            // Register the local target before recursively rewriting the payload. Graph resources can refer back
+            // to each other; a later visit then gets this target instead of leaving a packed reference behind.
+            var root = directory.toPath().toAbsolutePath().normalize();
+            var filePath = root.resolve(location.getPath()).normalize();
+            if (!filePath.startsWith(root)) {
+                throw new IOException("unsafe packed resource path: " + location);
+            }
+            var file = filePath.toFile();
+            var reference = new FilePath(file).getPathWithType();
+            unpacked.put(location, reference);
+            var tag = NbtIo.read(new DataInputStream(new ByteArrayInputStream(bytes)));
+            // graphs reference subgraphs and textures of their own
+            rewrite(tag);
+            Files.createDirectories(filePath.getParent());
+            NbtIo.write(tag, file);
+            return reference;
         }
     }
 }

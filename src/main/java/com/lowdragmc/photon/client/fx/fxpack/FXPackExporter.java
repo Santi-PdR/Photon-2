@@ -215,8 +215,14 @@ public final class FXPackExporter {
                 warnings.add("FX instance source %s could not be read, so it is not packed".formatted(id));
                 continue;
             }
-            // as read: its version says what shape it has, so it is not stamped like a fresh serialization
+            // A project-shaped .fx may carry its only copy of a custom library material. Restore it before
+            // walking resource paths so nested instances export their materials just like the root project.
             tag = tag.copy();
+            if (tag.contains("libraryMaterials", Tag.TAG_LIST)) {
+                tag = FXProject.restoreLibraryMaterialsForFx(tag, tag.getList("libraryMaterials", Tag.TAG_COMPOUND));
+                tag.remove("libraryMaterials");
+            }
+            // as read: its version says what shape it has, so it is not stamped like a fresh serialization
             walk(tag);
             var bytes = new ByteArrayOutputStream();
             NbtIo.writeCompressed(tag, bytes);

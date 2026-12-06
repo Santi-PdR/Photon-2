@@ -24,6 +24,10 @@ public class FXObjectInfoView extends FloatView {
 
     public FXObjectInfoView(SceneView sceneView) {
         super(sceneView, Component.translatable("photon.scene_information"));
+        // The collision diagnostics contain long, non-wrapping values (for example section and
+        // depenetration counts). Keep enough width for their label + value so they don't paint
+        // over one another in the inspector's horizontal information rows.
+        getLayout().width(240);
         inspector = new UIElement().layout(layout -> {
             layout.widthPercent(100);
             layout.alignItems(AlignItems.CENTER);

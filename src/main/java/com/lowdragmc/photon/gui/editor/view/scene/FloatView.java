@@ -2,6 +2,7 @@ package com.lowdragmc.photon.gui.editor.view.scene;
 
 import com.lowdragmc.lowdraglib2.gui.ui.UIElement;
 import com.lowdragmc.lowdraglib2.gui.ui.data.Horizontal;
+import com.lowdragmc.lowdraglib2.gui.ui.data.TextWrap;
 import com.lowdragmc.lowdraglib2.gui.ui.data.Vertical;
 import com.lowdragmc.lowdraglib2.gui.ui.elements.Label;
 import com.lowdragmc.lowdraglib2.gui.ui.event.UIEvents;
@@ -200,16 +201,20 @@ public class FloatView extends UIElement {
         return new UIElement().layout(layout -> {
             layout.widthPercent(100);
             layout.flexDirection(FlexDirection.ROW);
-            layout.height(9);
+            layout.gapAll(2);
         }).addChildren(
                 new Label().setText(title).textStyle(style -> style
-                        .adaptiveWidth(true)
-                        .textAlignVertical(Vertical.CENTER)),
+                        .adaptiveWidth(false)
+                        .textWrap(TextWrap.WRAP)
+                        .adaptiveHeight(true)
+                        .textAlignVertical(Vertical.CENTER)).layout(layout -> layout.flex(1).minWidth(0)),
                 new Label().setText(info.get()).textStyle(style -> style
-                        .adaptiveWidth(true)
+                        .adaptiveWidth(false)
+                        .textWrap(TextWrap.WRAP)
+                        .adaptiveHeight(true)
                         .textAlignVertical(Vertical.CENTER)
                         .textAlignHorizontal(Horizontal.RIGHT)).layout(layout -> {
-                    layout.flex(1);
+                    layout.flex(1).minWidth(0);
                 }).addEventListener(UIEvents.TICK, event -> ((Label) event.currentElement).setText(info.get()))
         );
     }

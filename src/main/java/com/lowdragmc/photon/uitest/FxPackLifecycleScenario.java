@@ -641,9 +641,10 @@ public class FxPackLifecycleScenario implements UIScenario {
         ctx.require("its material is a library reference", setting.getMaterial() instanceof UIResourceMaterial);
         var reference = (UIResourceMaterial) setting.getMaterial();
         var file = reference.getResourcePath() instanceof FilePath path ? path.getFile() : null;
-        ctx.check("the reference points at a copy next to the project", file != null && file.isFile()
-                        && file.getAbsoluteFile().getParentFile().toPath().normalize()
-                        .equals(projectResources().getAbsoluteFile().toPath().normalize()),
+        var resourceRoot = projectResources().getAbsoluteFile().toPath().normalize();
+        var copiedPath = file == null ? null : file.toPath().toAbsolutePath().normalize();
+        ctx.check("the reference points at a copy below the project resource folder", file != null && file.isFile()
+                        && copiedPath.startsWith(resourceRoot) && !copiedPath.equals(resourceRoot),
                 projectResources(), reference.getResourcePath().getPathWithType());
         ctx.check("which resolves to the material", reference.getRawMaterial() instanceof TextureMaterial,
                 "a TextureMaterial", reference.getRawMaterial());
@@ -745,13 +746,14 @@ public class FxPackLifecycleScenario implements UIScenario {
             }
             deleteSources();
             Files.deleteIfExists(project().toPath());
-            var resources = projectResources().listFiles();
-            if (resources != null) {
-                for (var file : resources) {
-                    Files.delete(file.toPath());
+            var resourcesRoot = projectResources().toPath();
+            if (Files.exists(resourcesRoot)) {
+                try (var paths = Files.walk(resourcesRoot)) {
+                    for (var path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                        Files.deleteIfExists(path);
+                    }
                 }
             }
-            Files.deleteIfExists(projectResources().toPath());
         } catch (ReflectiveOperationException | IOException e) {
             throw new IllegalStateException("could not delete the fixtures", e);
         }

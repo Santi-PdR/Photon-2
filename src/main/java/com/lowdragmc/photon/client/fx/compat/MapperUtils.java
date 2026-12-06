@@ -28,11 +28,13 @@ public class MapperUtils {
     public static ListTag mapCoordsDouble(Tag coordTag){
         CompoundTag compoundTag = (CompoundTag)coordTag;
         ListTag newCoordTag = new ListTag();
-        newCoordTag.add(DoubleTag.valueOf(compoundTag.getFloat("x")));
-        newCoordTag.add(DoubleTag.valueOf(compoundTag.getFloat("y")));
-        newCoordTag.add(DoubleTag.valueOf(compoundTag.getFloat("z")));
+        // The converted cull-box codec stores doubles. Read numeric NBT as double too; getFloat()
+        // silently rounded legacy Vec3 coordinates before widening them back to DoubleTag.
+        newCoordTag.add(DoubleTag.valueOf(compoundTag.getDouble("x")));
+        newCoordTag.add(DoubleTag.valueOf(compoundTag.getDouble("y")));
+        newCoordTag.add(DoubleTag.valueOf(compoundTag.getDouble("z")));
         if (compoundTag.contains("w")) {
-            newCoordTag.add(DoubleTag.valueOf(compoundTag.getFloat("w")));
+            newCoordTag.add(DoubleTag.valueOf(compoundTag.getDouble("w")));
 
         }
         return newCoordTag;
@@ -260,7 +262,9 @@ public class MapperUtils {
                     var s = data.get(i);
                     var e = data.get(i + 1);
                     if (t >= s.x && t <= e.x) {
-                        value = s.y * (e.x - t) / (e.x - s.x) + e.y * (t - s.x) / (e.x - s.x);
+                        // two stops on the same t (both dragged to an edge in the Photon 1 editor) make a
+                        // zero-width span: 0/0 would seed the converted stop with NaN, so take the later stop
+                        value = e.x > s.x ? s.y * (e.x - t) / (e.x - s.x) + e.y * (t - s.x) / (e.x - s.x) : e.y;
                         found = true;
                         break;
                     }

@@ -30,7 +30,7 @@ Los JAR de referencia de ambas líneas están en la rama `Origin` del repo (`pho
 - **Destino:** Minecraft `1.20.1`, Forge `47.x` (compilación actual con `47.4.28`; metadata declara compatibilidad desde `47.4.10`), Java 17.
 - **ID de mod:** `photon`.
 - **Licencia:** CC BY-NC-SA 4.0.
-- **Artefacto distributivo:** `photon-forge-1.20.1-26.2.2.9-forge.1.20.1-all.jar`. El `-all.jar` incorpora LDLib2 y KilaGraph; LDLib 1 sigue siendo una dependencia externa requerida.
+- **Artefacto distributivo actual:** `photon-forge-1.20.1-26.2.2.12-forge.1.20.1-all.jar`. El `-all.jar` incorpora LDLib2 y KilaGraph; LDLib 1 sigue siendo una dependencia externa requerida. El port sigue basado en Photon upstream `v26.2.2.9`; `.12` identifica esta revisión del port Forge.
 
 El objetivo ha sido conservar las funciones de Photon 2 y adaptar el código que dependía de APIs de Minecraft/NeoForge o de versiones recientes de LDLib2 a las APIs concretas de Forge 1.20.1. No es un mod independiente: las herramientas y los recursos de LDLib forman parte del entorno del editor.
 
@@ -51,12 +51,21 @@ El objetivo ha sido conservar las funciones de Photon 2 y adaptar el código que
 | Minecraft | 1.20.1 | Versión objetivo |
 | Forge | build `47.4.28`; mínimo declarado `47.4.10` | Loader y runtime |
 | Java | 17 | Toolchain y runtime esperado |
-| LDLib2 | `2.2.39.a+forge.1.20.1` | Editor y APIs usadas por Photon; empaquetado dentro del JAR distributivo |
+| LDLib2 | `2.2.39.a` (= upstream `2.2.39.a+forge.1.20.1` con el runtime Kotlin relocalizado bajo `com.lowdragmc.photon.internal.embedded`; `libs/upstream/README.md`) | Editor y APIs usadas por Photon; empaquetado dentro del JAR distributivo |
 | KilaGraph | `20.1.0.15` | Grafo/materiales Kila; empaquetado dentro del JAR distributivo |
+| jLayer `1.0.6` · JAAD `0.8.8-MILESTONE` · jVorbisEnc `0.0.2` | Conversión de audio del timeline (mp3/aac/mp4 → Ogg Vorbis); desde la ronda 19 van **relocalizados** por `shadowJar` a `com.lowdragmc.photon.internal.embedded.{javazoom,jaad,biniu}` dentro del `-all.jar` (ya no son Jar-in-Jar: como módulos propios chocaban con Citadel, que lleva JAAD) |
 | LDLib | `1.0.52.a` | Dependencia externa del entorno; no queda sustituida por LDLib2 |
 | Oculus/Iris | Opcional | Compatibilidad de shaders; Bloom con shaderpack tiene un ajuste aparte |
 
 Las restricciones definitivas están en `src/main/resources/META-INF/mods.toml`; las versiones de compilación están en `gradle.properties` y `build.gradle`.
+
+**Convivencia en el editor (ronda 21):** la escena del editor vive en un nivel virtual de LDLib2 y `DummyWorld.tickWorld()` publicaba `LevelTickEvent` de Forge para ese nivel en cada tick de pantalla; un mod que castea `event.level` a `ClientLevel` sin comprobarlo (Brutality 0.8.7, `DelayedTaskScheduler.onLevelTick`) tumbaba el editor («Ticking screen»). Photon ya no deja salir esos eventos (`DummyWorldMixin` sobre la LDLib2 embebida; la escena del editor usa `EditorSceneLevel`, que tickea sin ellos) y, si una fase del tick falla dentro del código de otro mod, se salta ese tick y se registra `[scene-tick]` con el origen probable en vez de cerrar el juego.
+
+**Faltas y duplicados (ronda 22):** `FXHelper.getFX` recuerda durante 5 s un id de FX que no se pudo cargar (una línea de aviso sin traza la primera vez; luego `null` desde memoria; reintento silencioso al expirar; `invalidate`/`clearCache`/`publish` lo olvidan), porque un sub-emisor con un `fxLocation` inexistente releía todos los packs y escribía una traza por partícula emitida. `ClientFxPackSync.prepare` da por satisfecha una oferta del servidor cuando un `.fxpack` instalado en `photon/fxpacks/` (no `server-*`) tiene el mismo tamaño y sha256: no descarga, no monta dos veces y borra la copia `server-<hash>` que hubiera dejado una versión anterior; es lo que pasaba en un solo jugador, donde el servidor integrado ofrece al jugador sus propias exportaciones.
+
+**Actualizaciones de packs en caliente (ronda 23):** `network/ServerFxPackWatcher` lista `<servidor>/photon/fxpacks` cada 20 ticks de servidor y, cuando un `.fxpack` aparece, se reemplaza o se borra y lleva 3 escaneos sin cambiar, `FxPackSync.onPacksChanged` reofrece la lista a todos los jugadores online (máx. 3 avisos por minuto; un cambio en espera no se pierde). `FxPackSync.scan` ignora los nombres `server-<64 hex>.fxpack` (las copias de caché del cliente; en un solo jugador el servidor integrado las volvía a ofrecer con su hash viejo). `ClientFxPackSync.finish` borra, tras la recarga, las copias `server-<hash>` que dejó de montar y las que ningún servidor listó en 7 días (`touchCache` renueva el mtime de las activas); una copia que la sesión actual lista no se toca. La recarga del cliente sigue siendo `Minecraft.reloadResourcePacks()` completa (pantalla de carga, el mundo sigue corriendo).
+
+**Montaje sin recarga (ronda 24):** `client/fx/fxpack/FxPackHotMount.sync(scope, wanted, replaced)` monta y desmonta `.fxpack` de `photon/fxpacks` dentro del `MultiPackResourceManager` en marcha (accessors mixin sobre `ReloadableResourceManager.resources`, `MultiPackResourceManager.namespacedManagers`/`packs` —setters `@Mutable`— y `FallbackResourceManager.fallbacks`/`PackEntry.resources`): por namespace reconstruye la pila con el pack al fondo o sin él, sustituye las dos tablas en bloque, cierra los `ZipFile` de lo desmontado e invalida solo lo que esos packs sirven (`FXHelper.invalidate`, `TextureManager.release`/`register` de las `SimpleTexture` afectadas, `LooseTextures.invalidate(ids)`, `PhotonTextureCatalogue`, `PhotonMeshCache`, `SoundLengthCache`). `FxPackSounds` mete y saca de `SoundManager.registry`/`soundCache` los eventos de su `sounds.json` y sus `.ogg` (para lo que suena y descarta los búferes decodificados). Lo usan `ClientFxPackSync` (login, actualización en caliente, logout) y `FxPackWatcher`; `Minecraft.reloadResourcePacks()` queda solo como reserva si el manager vivo no es el de vanilla (`fullReloads()` cuenta esos casos; el smoke exige 0). Las recargas normales (editor, F3+T) siguen montando la carpeta entera y coinciden con el estado en sitio.
 
 ## Archivos del usuario y recursos
 
@@ -250,7 +259,7 @@ Desde la raíz del proyecto, con JDK 17:
 .\gradlew.bat clean build
 ```
 
-El artefacto distributivo sale en `build/libs/photon-forge-1.20.1-26.2.2.9-forge.1.20.1-all.jar`. Instala el `-all.jar`; no pongas el JAR slim al lado. El workflow de CI vive en `.github/workflows/forge-1.20.1.yml`.
+El artefacto distributivo sale en `build/libs/photon-forge-1.20.1-26.2.2.12-forge.1.20.1-all.jar`. Instala el `-all.jar`; no pongas el JAR slim al lado. El workflow de CI vive en `.github/workflows/forge-1.20.1.yml`.
 
 Al investigar un fallo visual, guardar el `latest.log` del jugador que realmente lo reproduce y revisar crash report si el cliente se cae. Un listado `DONE` de mods sólo demuestra que Forge los enumeró, no que el efecto/material haya renderizado. Para assets faltantes se necesita la ruta/namespace del recurso y verificar si el archivo existe dentro del `.fxpack` o de los packs activos.
 
