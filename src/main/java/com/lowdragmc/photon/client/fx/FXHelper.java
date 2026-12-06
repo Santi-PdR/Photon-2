@@ -392,7 +392,13 @@ public class FXHelper {
     public static CompoundTag applyVersionFixes(CompoundTag tag) {
         // A project saved over an .fx still has to play: unwrap to the definition.
         if (isProjectDocument(tag)) {
-            var fx = tag.getCompound("data").getCompound("fx").copy();
+            var projectData = tag.getCompound("data");
+            var fx = projectData.getCompound("fx").copy();
+            // Keep snapshots on the unwrapped tag: readTag can run on a worker, so registration is deferred
+            // until FX deserialization on the client thread.
+            if (projectData.contains("libraryMaterials", Tag.TAG_LIST)) {
+                fx.put("libraryMaterials", projectData.getList("libraryMaterials", Tag.TAG_COMPOUND).copy());
+            }
             var meta = tag.getCompound("meta");
             if (meta.contains("version_num", Tag.TAG_INT) && !fx.contains("version", Tag.TAG_INT)) {
                 fx.putInt("version", meta.getInt("version_num"));
